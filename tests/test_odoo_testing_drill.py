@@ -232,7 +232,7 @@ class TestingDrillScenario(unittest.TestCase):
             patch("control_plane.odoo_testing_restore.require_distinct_testing_credentials")
         )
         self.signins = self.enterContext(
-            patch("control_plane.odoo_testing_drill.read_drill_recent_signins", return_value=False)
+            patch("control_plane.odoo_testing_drill.inspect_drill_testing_copy", return_value=False)
         )
         self.storage_executor = self.enterContext(
             patch(
@@ -451,49 +451,13 @@ class TestingDrillTests(TestingDrillScenario):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.seed(f"sqlite+pysqlite:///{root / 'state.db'}")
 
-    def test_recent_successful_signin_skips_without_queueing_or_selecting_database(self) -> None:
-        self.signins.return_value = True
-        self.scheduler.run_once()
-        self.assertEqual(self.evidence().status, "skipped")
-        self.assertEqual(self.evidence().step, "recent_successful_signin")
-        self.assertEqual(self.evidence().operation_id, "")
-        self.assertEqual(
-            self.store.read_fresh_odoo_testing_generation(self.profile.product, self.context),
-            self.gen,
-        )
-        self.assertFalse(self.notifications.called)
-
-    def test_unreadable_successful_login_check_skips_without_leaking_error(self) -> None:
+    def test_unreadable_copy_inspection_skips_without_leaking_error(self) -> None:
         self.signins.side_effect = RuntimeError("private-provider-value")
         self.scheduler.run_once()
         self.assertEqual(self.evidence().status, "skipped")
-        self.assertEqual(self.evidence().step, "successful_login_check_unreadable")
+        self.assertEqual(self.evidence().step, "testing_copy_inspection_unreadable")
         self.assertNotIn("private-provider-value", self.evidence().model_dump_json())
         self.assertEqual(self.evidence().operation_id, "")
-
-    def test_down_lane_queues_without_login_history_and_keeps_resource_qualification(self) -> None:
-        self.assert_down_lane_drill_admitted("unknown")
-
-    def test_unknown_usage_queues_without_downtime_and_stays_unknown_at_activation(self) -> None:
-        record_safety(self.store, self.profile.product, self.context, "testing", usage="unknown")
-        self.signins.return_value = None
-        self.scheduler.run_once()
-        self.assertEqual(self.evidence().status, "queued")
-        self.activate()
-        operation = self.operation()
-        receipt = self.store.read_idempotency_record(
-            scope=DRILL_SCOPE, route_path=DRILL_ROUTE, idempotency_key=operation.idempotency_key
-        )
-        assert receipt is not None
-        safety = receipt.response_payload["activation_safety"]
-        assert isinstance(safety, dict)
-        self.assertEqual(safety["usage"], "unknown")
-        require_drill_checkpoint(self.store, operation)
-        historical = self.store.read_disposable_lane_safety(
-            self.profile.product, self.context, "testing"
-        )
-        assert historical is not None
-        self.assertEqual(historical.usage, "unknown")
 
     def test_admission_propagates_a_provider_denial_without_reinterpreting_it_as_unknown(
         self,
@@ -521,140 +485,6 @@ class TestingDrillTests(TestingDrillScenario):
             self.gen,
         )
 
-    def test_down_lane_overrides_historical_use_for_drill_repair(self) -> None:
-        self.assert_down_lane_drill_admitted("in_use")
-
-    def test_down_lane_drill_uses_the_supplied_clock(self) -> None:
-        self.now += DRILL_INTERVAL_SECONDS
-        self.assert_down_lane_drill_admitted("in_use")
-
-    def test_walkthrough_keeps_known_use_protected_on_a_down_lane(self) -> None:
-        from control_plane.contracts.runtime_identity import RuntimeIdentity
-        from control_plane.odoo_runtime_reads import OdooRuntimeSelection
-        from control_plane.odoo_walkthrough import (
-            WalkthroughPrerequisite,
-            WalkthroughPrerequisiteError,
-            plan_walkthrough,
-        )
-        from control_plane.contracts.odoo_walkthrough import OdooWalkthroughRequest
-        from tests.support.down_lanes import record_lane_health
-
-        record_lane_health(
-            self.store,
-            self.profile.product,
-            self.context,
-            datetime.fromtimestamp(self.now, timezone.utc),
-        )
-        record_safety(self.store, self.profile.product, self.context, "testing", usage="in_use")
-        selection = OdooRuntimeSelection(
-            RuntimeIdentity(
-                product=self.profile.product,
-                context=self.context,
-                instance="testing",
-                deployment_record_id="fixture-deployment",
-                artifact_id="fixture-artifact",
-                source_git_ref="a" * 40,
-            ),
-            "https://testing.example.com",
-        )
-        with (
-            patch("control_plane.odoo_walkthrough.select_stable_runtime", return_value=selection),
-            patch("control_plane.odoo_walkthrough.read_drill_recent_signins", return_value=False),
-            patch("control_plane.odoo_walkthrough.connect_runtime") as connection,
-        ):
-            with self.assertRaises(WalkthroughPrerequisiteError) as caught:
-                plan_walkthrough(
-                    self.store,
-                    Path("."),
-                    OdooWalkthroughRequest(
-                        product=self.profile.product,
-                        context=self.context,
-                        task_id="1" * 32,
-                        operation="provision",
-                    ),
-                    "fixture-agent",
-                )
-            self.assertEqual(caught.exception.code, WalkthroughPrerequisite.USE)
-            connection.assert_not_called()
-
-    def assert_down_lane_drill_admitted(self, usage: str) -> None:
-        from tests.support.down_lanes import record_lane_health
-        from control_plane.lane_usage import VERIFIED_DOWN_USAGE_EVIDENCE_PREFIX
-
-        record_lane_health(
-            self.store,
-            self.profile.product,
-            self.context,
-            datetime.fromtimestamp(self.now, timezone.utc),
-        )
-        record_safety(self.store, self.profile.product, self.context, "testing", usage=usage)
-        self.signins.return_value = None
-        self.scheduler.run_once()
-        self.assertEqual(self.evidence().status, "queued")
-        self.activate()
-        # Re-entering activation uses the continuously leased checkpoint path.
-        self.activate()
-        operation = self.operation()
-        receipt = self.store.read_idempotency_record(
-            scope=DRILL_SCOPE, route_path=DRILL_ROUTE, idempotency_key=operation.idempotency_key
-        )
-        assert receipt is not None
-        safety = receipt.response_payload["activation_safety"]
-        assert isinstance(safety, dict)
-        self.assertEqual(safety["usage"], "unknown")
-        self.assertTrue(
-            str(safety["usage_evidence"]).startswith(VERIFIED_DOWN_USAGE_EVIDENCE_PREFIX)
-        )
-        require_drill_checkpoint(self.store, operation)
-        with patch.object(self.store, "list_public_ingress_observation_records", return_value=()):
-            require_drill_checkpoint(self.store, operation)
-            self.activate()
-            historical = self.store.read_disposable_lane_safety(
-                self.profile.product, self.context, "testing"
-            )
-            assert historical is not None
-            self.store.write_disposable_lane_safety(
-                historical.model_copy(
-                    update={
-                        "observed_at": historical.observed_at + timedelta(seconds=1),
-                        "expires_at": historical.expires_at + timedelta(seconds=1),
-                    }
-                )
-            )
-            require_drill_checkpoint(self.store, operation)
-            self.activate()
-            record_safety(
-                self.store,
-                self.profile.product,
-                self.context,
-                "testing",
-                usage="in_use",
-                usage_evidence="fixture:new-use-after-admission",
-            )
-            with self.assertRaises(DrillSkipped):
-                require_drill_checkpoint(self.store, operation)
-
-    def test_new_usage_reader_failures_keep_a_bounded_skip_reason(self) -> None:
-        for name in ("lane_usage_protected", "evaluate_lane_usage"):
-            record_safety(
-                self.store,
-                self.profile.product,
-                self.context,
-                "testing",
-                usage="in_use" if name == "lane_usage_protected" else "unused",
-            )
-            with (
-                self.subTest(reader=name),
-                patch(
-                    "control_plane.odoo_testing_drill." + name,
-                    side_effect=RuntimeError("private-provider-detail"),
-                ),
-            ):
-                self.scheduler.run_once()
-                self.assertEqual(self.evidence().status, "skipped")
-                self.assertNotIn("private-provider-detail", self.evidence().model_dump_json())
-            self.now += DRILL_INTERVAL_SECONDS
-
     def test_idle_lane_runs_without_renewing_general_safety_facts(self) -> None:
         self.store.clear_disposable_lane_safety(self.profile.product, self.context, "testing")
         self.scheduler.run_once()
@@ -662,16 +492,6 @@ class TestingDrillTests(TestingDrillScenario):
         self.activate()
         self.assertIsNone(
             self.store.read_disposable_lane_safety(self.profile.product, self.context, "testing")
-        )
-
-    def test_signin_between_queue_and_activation_protects_served_copy(self) -> None:
-        self.scheduler.run_once()
-        self.signins.return_value = True
-        with self.assertRaises(DrillSkipped):
-            self.activate()
-        self.assertEqual(
-            self.store.read_fresh_odoo_testing_generation(self.profile.product, self.context),
-            self.gen,
         )
 
     def test_reclaimed_activation_reads_the_original_served_database(self) -> None:
@@ -763,20 +583,6 @@ class TestingDrillTests(TestingDrillScenario):
             self.gen,
         )
 
-    def test_expired_recorded_person_use_still_skips(self) -> None:
-        record_safety(
-            self.store,
-            self.profile.product,
-            self.context,
-            "testing",
-            usage="in_use",
-            observed_at=datetime.now(timezone.utc) - timedelta(hours=2),
-            expires_at=datetime.now(timezone.utc) - timedelta(hours=1, minutes=50),
-        )
-        self.scheduler.run_once()
-        self.assertEqual(self.evidence().status, "skipped")
-        self.signins.assert_not_called()
-
     def test_daily_admission_is_atomic_and_restart_does_not_repeat(self) -> None:
         before = self.store.read_dokploy_target_record(
             context_name=self.context, instance_name="prod"
@@ -812,8 +618,8 @@ class TestingDrillTests(TestingDrillScenario):
             testing_drill_evidence(self.store, self.profile.product, self.context, "prod")
         )
 
-    def test_hold_and_recorded_use_preserve_runtime_and_copy(self) -> None:
-        for protection in ("hold", "in_use", "only_copy", "shared"):
+    def test_hold_and_custody_preserve_runtime_and_copy(self) -> None:
+        for protection in ("hold", "only_copy", "shared"):
             with self.subTest(protection=protection):
                 target = self.store.read_dokploy_target_record(
                     context_name=self.context, instance_name="testing"
@@ -952,16 +758,6 @@ class TestingDrillTests(TestingDrillScenario):
         self.assertNotEqual(first.drill_database, second.drill_database)
         self.assertNotEqual(generation_binding(first), generation_binding(second))
 
-    def test_person_starting_after_queue_is_rechecked_before_effects(self) -> None:
-        self.scheduler.run_once()
-        record_safety(self.store, self.profile.product, self.context, "testing", usage="in_use")
-        with self.assertRaises(DrillSkipped):
-            self.activate()
-        self.assertEqual(
-            self.store.read_fresh_odoo_testing_generation(self.profile.product, self.context),
-            self.gen,
-        )
-
     def test_missing_discord_destination_is_an_undelivered_alert(self) -> None:
         scheduler = OdooTestingDrillScheduler(self.store)
         self.assertFalse(
@@ -1052,49 +848,6 @@ class TestingDrillTests(TestingDrillScenario):
         )
         with self.assertRaises(DrillSkipped):
             require_drill_checkpoint(self.store, operation)
-
-    def test_worker_classifies_pre_effect_use_as_skip_and_keeps_current_database(self) -> None:
-        from control_plane.workflows.odoo_stable_operation_worker import (
-            _execute_target_replacement_with_checkpoint,
-        )
-
-        self.scheduler.run_once()
-        operation = self.store.claim_next_odoo_stable_target_replacement_operation_record(
-            lease_owner="fixture-worker",
-            claimed_at=datetime.fromtimestamp(self.now, timezone.utc).isoformat(),
-            lease_expires_at=datetime.fromtimestamp(self.now + 300, timezone.utc).isoformat(),
-        )
-        assert operation is not None
-        record_safety(self.store, self.profile.product, self.context, "testing", usage="in_use")
-        with (
-            patch(
-                "control_plane.workflows.odoo_stable_operation_worker.DurableOperationAuthorizationGuard"
-            ),
-            patch(
-                "control_plane.workflows.odoo_stable_operation_worker._start_target_replacement_heartbeat"
-            ),
-            patch(
-                "control_plane.workflows.odoo_stable_operation_worker.execute_odoo_stable_target_replacement_apply"
-            ) as execute,
-        ):
-            self.assertTrue(
-                _execute_target_replacement_with_checkpoint(
-                    record_store=self.store,
-                    control_plane_root_path=Path("/fixture/control-plane"),
-                    operation=operation,
-                    lease_owner=operation.lease_owner,
-                    lease_seconds=300,
-                    heartbeat_seconds=60,
-                )
-            )
-        execute.assert_not_called()
-        self.scheduler.run_once()
-        self.assertEqual(self.evidence().status, "skipped")
-        self.assertFalse(self.notifications.called)
-        self.assertEqual(
-            self.store.read_fresh_odoo_testing_generation(self.profile.product, self.context),
-            self.gen,
-        )
 
     def test_undelivered_alert_does_not_block_repaired_prerequisite_next_day(self) -> None:
         self.notifications.return_value = False

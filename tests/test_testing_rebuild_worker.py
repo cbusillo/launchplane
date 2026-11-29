@@ -59,7 +59,6 @@ from control_plane.testing_serving_copy import (
     published_testing_copy,
     render_maintained_testing_copy,
 )
-from control_plane.odoo_testing_usage import OdooTestingUsage
 from control_plane.testing_publication_storage import (
     read_snapshot,
     read_publication,
@@ -73,47 +72,6 @@ from tests.test_testing_rebuild_service import exercise_published_copy_maintenan
 
 
 class NativeTestingWorkerTests(unittest.TestCase):
-    def test_expired_bounded_use_rechecks_native_use_without_expiring_copy_or_isolation(
-        self,
-    ) -> None:
-        from datetime import timedelta
-        from tests.support.disposable_lanes import record_safety
-
-        now = datetime.now(UTC)
-        for facts, expected in (
-            ({}, ""),
-            ({"data": "only_copy"}, "testing_needed_copy"),
-            ({"production_resources": "shared"}, "testing_production_resources_shared"),
-        ):
-            with self.subTest(facts=facts):
-                record_safety(
-                    self.store,
-                    self.operation.product,
-                    self.operation.context,
-                    "testing",
-                    usage="in_use",
-                    usage_actor="odoo-user:42",
-                    usage_since=now - timedelta(minutes=10),
-                    observed_at=now - timedelta(minutes=5),
-                    usage_valid_until=now - timedelta(seconds=1),
-                    expires_at=now + timedelta(minutes=1),
-                    **facts,
-                )
-                with patch.object(
-                    service, "read_odoo_testing_usage", return_value=OdooTestingUsage("unused")
-                ):
-                    if expected:
-                        with self.assertRaises(service.TestingRebuildRefused) as refused:
-                            service.check_testing_rebuild_protection(
-                                self.root, self.store, self.operation, self.intent
-                            )
-                        self.assertEqual(refused.exception.code, expected)
-                    else:
-                        service.check_testing_rebuild_protection(
-                            self.root, self.store, self.operation, self.intent
-                        )
-        self.assertEqual(self.effects, [])
-
     database_url = ""
     migrated_candidate = False
     route_workers = 0
@@ -264,17 +222,6 @@ class NativeTestingWorkerTests(unittest.TestCase):
         self.enterContext(patch.object(api, "dokploy_request", side_effect=self.provider_request))
         self.deployment_history = self.enterContext(
             patch.object(api, "list_deployments_for_target", return_value=[])
-        )
-        self.enterContext(
-            patch.object(
-                service,
-                "read_odoo_testing_usage",
-                side_effect=lambda **_: (
-                    OdooTestingUsage("unknown")
-                    if self.retained["stopped"]
-                    else OdooTestingUsage("unused", False, False, "complete")
-                ),
-            )
         )
         self.enterContext(
             patch.object(post_deploy, "compose_data_workflow_is_quiescent", return_value=True)
@@ -1096,25 +1043,6 @@ class NativeTestingWorkerTests(unittest.TestCase):
         self.assertEqual(self.effects, ["switch-new", "disable-old-auto-deploy", "stop-old"])
         self.assertEqual(self.removed_container_ids, ["later-web", "later-database"])
 
-    def test_fresh_use_on_retiring_unavailable_target_prevents_stop(self) -> None:
-        self.admit_unavailable("stopped", partial=True)
-        retire = service.NativeTestingRebuildExecution.retire_old
-
-        def in_use(executor: Any, plan: Any) -> None:
-            with patch(
-                "control_plane.testing_rebuild_service.read_odoo_testing_usage",
-                return_value=OdooTestingUsage("in_use", True, True, "complete"),
-            ):
-                retire(executor, plan)
-
-        with patch.object(service.NativeTestingRebuildExecution, "retire_old", new=in_use):
-            with self.assertRaises(service.NativeTestingRebuildPending):
-                self.execute()
-        self.assertEqual(self.effects, ["switch-new"])
-        self.assertEqual(self.current().target_id.target_id, self.fixture.candidate.compose_id)
-        self.assertEqual(self.execute().deploy_status, "pass")
-        self.assertEqual(self.effects, ["switch-new", "stop-old"])
-
     def test_lost_retirement_removal_reply_resumes_original_container_custody(self) -> None:
         self.admit_unavailable("stopped", partial=True)
         physical = self.physical
@@ -1253,27 +1181,6 @@ class NativeTestingWorkerTests(unittest.TestCase):
         self.assertEqual(self.effects, ["switch-new"])
         self.deployment_history.return_value = []
         self.assertEqual(self.execute().deploy_status, "pass")
-
-    def test_fresh_use_protects_a_followup_stop_of_an_originally_healthy_copy(self) -> None:
-        remove = service.NativeTestingRebuildExecution.retire_old
-
-        def interrupted(executor: Any, plan: Any) -> None:
-            remove(executor, plan)
-            raise NativeSourceUnavailable("Fixture pauses after completed retirement")
-
-        with patch.object(service.NativeTestingRebuildExecution, "retire_old", new=interrupted):
-            with self.assertRaises(service.NativeTestingRebuildPending):
-                self.execute()
-        self.retained.update(stopped=False, web_stopped=False)
-        with patch(
-            "control_plane.testing_rebuild_service.read_odoo_testing_usage",
-            return_value=OdooTestingUsage("in_use", True, True, "complete"),
-        ):
-            with self.assertRaises(service.NativeTestingRebuildPending):
-                self.execute()
-        self.assertEqual(self.effects, ["switch-new", "stop-old"])
-        self.assertEqual(self.execute().deploy_status, "pass")
-        self.assertEqual(self.effects, ["switch-new", "stop-old", "stop-old"])
 
     def test_health_failure_during_retirement_is_measured_before_completion(self) -> None:
         self.admit_unavailable("stopped", partial=True)
@@ -1418,73 +1325,6 @@ class NativeTestingWorkerTests(unittest.TestCase):
             with self.assertRaises(service.NativeTestingRebuildPending):
                 self.execute()
         self.assertEqual(self.effects, ["switch-new"])
-
-    def test_stopped_web_rebuild_qualifies_historical_usage_at_admission_and_checkpoint(
-        self,
-    ) -> None:
-        from tests.support.down_lanes import record_lane_health
-        from tests.support.disposable_lanes import record_safety
-
-        self.admit_unavailable("stopped")
-        record_lane_health(
-            self.store,
-            self.operation.product,
-            self.operation.context,
-            datetime.now(UTC),
-            status=404,
-        )
-        self.intent = self.intent.model_copy(
-            update={"profile": self.store.read_product_profile_record(self.operation.product)}
-        )
-        self.capture.return_value = self.intent
-        record_safety(
-            self.store, self.operation.product, self.operation.context, "testing", usage="in_use"
-        )
-        with patch.object(
-            service,
-            "read_odoo_testing_usage",
-            return_value=OdooTestingUsage(reason_code="serving_container_stopped"),
-        ):
-            service.check_testing_rebuild_protection(
-                self.root, self.store, self.operation, self.intent
-            )
-            adapter = service.NativeTestingRebuildAdapter(
-                root=self.root,
-                store=self.store,
-                operation=self.operation,
-                intent=self.intent,
-                authorize=self.authorize,
-            )
-            executor = service.NativeTestingRebuildExecution(
-                adapter, Mock(spec=["assert_current"]), Mock()
-            )
-            executor.host, executor.token = "fixture-host", "fixture-token"
-            executor.transport = DokployTestingRouteTransport(
-                host=executor.host,
-                token=executor.token,
-                server_id=self.intent.server_id,
-                old_project=self.intent.project,
-                product=self.operation.product,
-                context=self.operation.context,
-                public_host=self.fixture.route.host,
-                entrypoints=self.intent.public_entrypoints,
-                old_runtime_identity=None,
-                unavailable_predecessor={
-                    "project": self.intent.project,
-                    "availability": "stopped",
-                    "inventory_sha256": self.intent.retained["inventory_sha256"],
-                },
-            )
-            executor.guard()
-            with self.assertRaises(service.TestingRebuildRefused):
-                service.check_testing_rebuild_protection(
-                    self.root,
-                    self.store,
-                    self.operation,
-                    self.intent,
-                    retiring=True,
-                )
-        self.assertEqual(self.effects, [])
 
     def start_original(self) -> None:
         self.retained.update(availability="available", stopped=False, web_stopped=False)
@@ -2552,7 +2392,7 @@ class NativeTestingWorkerTests(unittest.TestCase):
 
     def test_empty_rebuild_preserves_its_staging_hold_through_completion_and_replay(self) -> None:
         hold = self.admit_staging_hold()
-        service.check_testing_rebuild_protection(self.root, self.store, self.operation, self.intent)
+        service.check_testing_rebuild_protection(self.store, self.operation, self.intent)
         result = self.execute()
         self.assertEqual(result.deploy_status, "pass")
         self.assertEqual(self.current().target.policies.staff_testing_hold, hold)
@@ -2570,7 +2410,7 @@ class NativeTestingWorkerTests(unittest.TestCase):
         self.assertEqual(self.current().target.policies.staff_testing_hold, hold)
         self.assertFalse(self.retained["stopped"])
 
-    def test_migrated_rebuild_retains_its_staging_hold_and_checks_use_and_custody(self) -> None:
+    def test_migrated_rebuild_retains_its_staging_hold_and_checks_custody(self) -> None:
         from tests.test_migrated_testing_source import MigratedTestingRequestTests
         from tests.support.disposable_lanes import record_safety
 
@@ -2592,15 +2432,8 @@ class NativeTestingWorkerTests(unittest.TestCase):
             }
         )
         self.operation = self.operation.model_copy(update={"request": request})
-        with patch.object(
-            service, "read_odoo_testing_usage", return_value=OdooTestingUsage("unused")
-        ) as usage:
-            service.check_testing_rebuild_protection(
-                self.root, self.store, self.operation, self.intent
-            )
-        usage.assert_called_once()
+        service.check_testing_rebuild_protection(self.store, self.operation, self.intent)
         for facts, code in (
-            ({"usage": "in_use"}, "testing_in_use"),
             ({"data": "only_copy"}, "testing_needed_copy"),
             ({"production_resources": "shared"}, "testing_production_resources_shared"),
         ):
@@ -2610,7 +2443,7 @@ class NativeTestingWorkerTests(unittest.TestCase):
                 )
                 with self.assertRaises(service.TestingRebuildRefused) as refused:
                     service.check_testing_rebuild_protection(
-                        self.root, self.store, self.operation, self.intent
+                        self.store, self.operation, self.intent
                     )
                 self.assertEqual(refused.exception.code, code)
         self.assertEqual(self.current().target.policies.staff_testing_hold, hold)
@@ -2642,7 +2475,7 @@ class NativeTestingWorkerTests(unittest.TestCase):
                 self.operation = original.model_copy(update=changes)
                 with self.assertRaises(service.TestingRebuildRefused):
                     service.check_testing_rebuild_protection(
-                        self.root, self.store, self.operation, self.intent
+                        self.store, self.operation, self.intent
                     )
                 with self.assertRaises(service.NativeTestingRebuildPending):
                     self.execute()
@@ -4344,54 +4177,7 @@ class NativeTestingWorkerTests(unittest.TestCase):
         self.assertEqual(self.effects, ["switch-new", "switch-old"])
         self.assertFalse(self.retained["stopped"])
 
-    def test_unknown_usage_does_not_require_a_down_lane_to_rebuild(self) -> None:
-        with patch.object(
-            service, "read_odoo_testing_usage", return_value=OdooTestingUsage("unknown")
-        ):
-            self.assertEqual(self.execute().deploy_status, "pass")
-        self.assertEqual(self.current().target_id.target_id, self.fixture.candidate.compose_id)
-        self.assertTrue(self.retained["stopped"])
-
-    def test_verified_down_checkpoint_allows_a_historical_login(self) -> None:
-        from tests.support.down_lanes import record_lane_health
-        from tests.support.disposable_lanes import record_safety
-
-        record_lane_health(
-            self.store, self.operation.product, self.operation.context, datetime.now(UTC)
-        )
-        self.intent = self.intent.model_copy(
-            update={"profile": self.store.read_product_profile_record(self.operation.product)}
-        )
-        self.capture.return_value = self.intent
-        with patch.object(
-            service,
-            "read_odoo_testing_usage",
-            return_value=OdooTestingUsage("in_use", True, True, "complete"),
-        ):
-            adapter = service.NativeTestingRebuildAdapter(
-                root=self.root,
-                store=self.store,
-                operation=self.operation,
-                intent=self.intent,
-                authorize=self.authorize,
-            )
-            executor = service.NativeTestingRebuildExecution(
-                adapter, Mock(spec=["assert_current"]), Mock()
-            )
-            executor.host, executor.token = "fixture-host", "fixture-token"
-            for recorded_use in ("unused", "in_use"):
-                with self.subTest(recorded_use=recorded_use):
-                    record_safety(
-                        self.store,
-                        self.operation.product,
-                        self.operation.context,
-                        "testing",
-                        usage=recorded_use,
-                    )
-                    executor.guard()
-        self.assertEqual(self.effects, [])
-
-    def test_hold_or_positive_use_refuses_before_any_candidate_or_route_effect(self) -> None:
+    def test_hold_refuses_before_any_candidate_or_route_effect(self) -> None:
         from control_plane.contracts.dokploy_target_record import DokployTargetStaffTestingHold
 
         target = self.fixture.before.target
@@ -4411,18 +4197,6 @@ class NativeTestingWorkerTests(unittest.TestCase):
         )
         self.store.write_dokploy_target_record(held)
         with self.assertRaises(ValueError):
-            self.execute()
-        self.assertEqual(self.effects, [])
-        self.store.write_dokploy_target_record(target)
-        self.admit_staging_hold()
-        with (
-            patch.object(
-                service,
-                "read_odoo_testing_usage",
-                return_value=OdooTestingUsage("in_use", True, True, "complete"),
-            ),
-            self.assertRaises(ValueError),
-        ):
             self.execute()
         self.assertEqual(self.effects, [])
 
@@ -5469,102 +5243,3 @@ class NativeTestingWorkerTests(unittest.TestCase):
         self.assertEqual(self.execute().deploy_status, "pass")
         self.assertTrue(self.retained["stopped"])
         self.assertEqual(self.effects, ["switch-new", "stop-old", "stop-old"])
-
-
-class NativeHistoricalUseTests(unittest.TestCase):
-    database_url = ""
-
-    def setUp(self) -> None:
-        from tests import test_testing_candidate_application as application_tests
-        from tests.support.down_lanes import record_lane_health
-
-        execute = application_tests.CandidateApplicationTests.execution
-
-        def configured(fixture: Any, source: Any = "empty") -> None:
-            # Monitoring is part of the original candidate authority, configured
-            # before allocation/application, not changed under a prepared copy.
-            record_lane_health(
-                fixture.store, fixture.fixture.product, fixture.fixture.context, datetime.now(UTC)
-            )
-            fixture.fixture.before = fixture.fixture.authority()
-            execute(fixture, source)
-
-        self.fixture = NativeTestingWorkerTests()
-        self.fixture.database_url = self.database_url
-        with patch.object(application_tests.CandidateApplicationTests, "execution", configured):
-            self.fixture.setUp()
-        self.addCleanup(self.fixture.doCleanups)
-
-    def complete_historical_use_rebuild(
-        self, recorded: Literal["unused", "in_use"], fresh: Literal["unused", "in_use"]
-    ) -> None:
-        from tests.support.disposable_lanes import record_safety
-
-        fixture = self.fixture
-        record_safety(
-            fixture.store,
-            fixture.operation.product,
-            fixture.operation.context,
-            "testing",
-            usage=recorded,
-        )
-        lane = next(
-            item
-            for item in fixture.intent.profile.lanes
-            if (item.context, item.instance) == (fixture.operation.context, "testing")
-        )
-
-        def health(url: str, path: str | None = None) -> HealthcheckEvidence:
-            self.assertEqual(url, lane.health_url)
-            return fixture.health(url, path)
-
-        with (
-            patch.object(service, "read_odoo_testing_usage", return_value=OdooTestingUsage(fresh)),
-            patch.object(service, "read_public_testing_health", side_effect=health),
-        ):
-            self.assertEqual(fixture.execute().deploy_status, "pass")
-        self.assertEqual(
-            fixture.current().target_id.target_id, fixture.fixture.candidate.compose_id
-        )
-        self.assertEqual(fixture.effects, ["switch-new", "stop-old"])
-
-    def test_saved_historical_use_completes_after_its_rebuild_changes_monitor_identity(
-        self,
-    ) -> None:
-        self.complete_historical_use_rebuild("in_use", "unused")
-
-    def test_fresh_historical_login_completes_after_its_rebuild_restores_health(self) -> None:
-        self.complete_historical_use_rebuild("unused", "in_use")
-
-    def test_repair_admission_cleanup_retry_preserves_qualified_downtime_rule(self) -> None:
-        from tests.support.disposable_lanes import record_safety
-
-        fixture = self.fixture
-        fixture.admit_unavailable("stopped")
-        record_safety(
-            fixture.store,
-            fixture.operation.product,
-            fixture.operation.context,
-            "testing",
-            usage="in_use",
-        )
-        physical = fixture.physical
-        removals: list[list[str]] = []
-
-        def lost(**kwargs: Any) -> dict[str, Any]:
-            if kwargs["payload"]["mode"] == "remove":
-                removals.append(kwargs["payload"]["container_ids"])
-                if len(removals) == 1:
-                    raise TimeoutError(
-                        "Fixture lost removal reply before the containers disappeared"
-                    )
-            return physical(**kwargs)
-
-        with patch(
-            "control_plane.testing_rebuild_service.retained_copy_operation", side_effect=lost
-        ):
-            with self.assertRaises(TimeoutError):
-                fixture.execute()
-            self.assertEqual(fixture.execute().deploy_status, "pass")
-        self.assertEqual(removals, [fixture.intent.retained["container_ids"]] * 2)
-        self.assertEqual(fixture.effects, ["switch-new"])

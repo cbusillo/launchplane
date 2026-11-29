@@ -582,7 +582,7 @@ class TestingReplacementBootstrapAdapter:
                 if self.request.initial_generation:
                     from control_plane.testing_initial_generation import require_initial_usage
 
-                    require_initial_usage(self.root, self.store, self.product, self.request)
+                    require_initial_usage(self.store, self.request)
                 with self.store.serialize_disposable_testing_resources():
                     if bootstrap_plan(self.store, self.product, self.request) != plan:
                         raise ValueError("Testing bootstrap metadata changed.")
@@ -894,7 +894,7 @@ class TestingReplacementBootstrapAdapter:
         if self.request.initial_generation:
             from control_plane.testing_initial_generation import require_initial_usage
 
-            require_initial_usage(self.root, self.store, self.product, self.request)
+            require_initial_usage(self.store, self.request)
         self.store.request_fresh_testing_reconcile(generation)
         return ProviderMutationOutcome(
             202,

@@ -29,10 +29,9 @@ credentials, runtime settings and deployment inventory there. A live product,
 contradictory records, ambiguous ownership or an unavailable inventory cannot
 qualify this absence. The same reader rechecks that authority after probing.
 This does not classify unknown production use as prelaunch or establish data
-custody. Current runtime, usage, resource and integration probes still run.
+custody. Current runtime, resource and integration probes still run.
 
-Collection reuses the testing usage reader for recent successful sign-ins and
-authenticated session files, and the shared copy-runtime probe for actual
+Collection uses the shared copy-runtime probe for actual
 mounts, backing storage, network membership and ports. It checks the running
 web and runner identities, compares all container environments and configuration
 parameter values against current managed and provider production credentials,
@@ -66,9 +65,7 @@ belongs to the sanitized-copy work. Other tables, such as user API keys, are
 outside this inventory. The isolation evidence explicitly names this managed
 and provider comparison scope. Credential digests,
 user identities, session identifiers and provider details never reach the
-API response. Authenticated sessions and recent sign-ins are independent
-boolean facts; this read creates no login or Odoo session. Under Director decision
-Q1053, session and integration observations use the PR image's Python at the
+API response. Integration observations use the PR image's Python at the
 same trust as today's preview-deploy gate. These are not independent of the PR
 image. Host resource, environment, database-parameter and runtime-identity checks
 remain independent; no second executor is added.
@@ -77,20 +74,17 @@ The reader rechecks provider, runtime, completed-operation and production
 authority before publication. Missing or changing facts refuse with a specific
 `preview_qualification_missing` reason or prerequisite code and publish no
 positive qualification. Provider authorization refusals remain denials.
-Successful collection can report `unused` or `in_use` and isolated production
-resources. Data custody and reproducibility remain UNKNOWN unless independently
+Successful collection can report isolated production resources. Data custody and reproducibility remain UNKNOWN unless independently
 established; this read neither clones nor sanitizes data, and cannot qualify
 its historical origin. A production alias found in the preview slug's stored
 target ID is recorded protectively before collection refuses. Aliases found
 only through the completed deployment, or discovered after that pre-check,
-refuse without positive qualification. Existing protected-use, needed-copy and
-shared-resource records retain their protections. No lane, resource or
+refuse without positive qualification. Explicit holds, needed-copy and shared-resource records retain their protections. No lane, resource or
 credential is changed.
 
 Serving-process observation accepts the image wrapper's exact
 `/odoo/odoo-bin.source` entry point and gevent child only with matching served
-configuration, data/addon paths and supported server modules; session and
-read-only sign-in checks still determine usage.
+configuration, data/addon paths and supported server modules.
 
 ## Native generic-web testing deployment
 
@@ -302,7 +296,7 @@ server placement. Complete container IDs, ownership fields, states and mount
 inventory must agree; an incomplete inspection never proves absence. Stopped
 copies keep their actual storage/configuration witness without requiring an old
 runtime identity or starting a process. Fully absent containers leave any old
-storage custody unknown and preserved. Holds, positive use, needed-copy evidence,
+storage custody unknown and preserved. Holds, needed-copy evidence,
 production isolation and unresolved provider effects keep their existing gates.
 An empty or offline migrated native rebuild can retain its caller's
 `isolation_staging` hold when it exactly matches the hold captured in the
@@ -396,9 +390,8 @@ recomputing a failed final probe as green after a lost outer response.
 Pending/skipped health never proves completion. Pre-start removal does
 not cross this boundary; before retirement dispatch, health failure still restores
 the captured original ingress and metadata, including stopped/absent originals.
-Holds, positive use and active old-target work pause the queued operation with
-their exact reason. The lane safety record still protects positive use, including
-a report awaiting fresh collection after cutover. After those conditions end, the existing queued operation
+Holds and active old-target work pause the queued operation. After those conditions
+end, the existing queued operation
 continues automatically on its original keys. No provider-console stop or separate
 Resume request is required for an observation-pending operation.
 Both removal stages use Docker removal without force or volume
@@ -424,11 +417,7 @@ payloads, scoped by product, context and operation key. The envelope is complete
 checkpoint evidence, while the payload keeps the actual rebuild stage. It is not
 an execution lease or a replacement for a
 durable provider fence. The adapter must hold the existing lane/worker lease and
-recheck authorization, holds/use, custody and production isolation before effects.
-The native rebuild protects a current staff hold or positive use unless the
-existing repair rule qualifies a historical report through verified downtime.
-A staff hold always wins. UNKNOWN usage alone does not require downtime or a declaration of non-use; it does not supply
-any missing custody, resource-isolation or credential evidence.
+recheck authorization, holds, custody and production isolation before effects.
 Provider calls reconcile their original dispatch keys before any replay. A
 foreign route, changed plan or inaccessible authority refuses continuation.
 Permission and transport exceptions propagate without a fallback or automatic
@@ -491,121 +480,23 @@ mutation lease or claim current live health; the service caller still authorizes
 the read. Failed preparation retains its candidate custody through the existing
 worker's cancellation/abandonment and original-operation recovery paths.
 
-## Repair usage rule
+## Staff-testing hold
 
-`control_plane/lane_usage.py` owns the usage decision for disposable repair.
-A current staff-testing hold always protects the lane. An administrator may
-resume testing through the product's testing overview;
-the [audited hold control](authorization-authority.md#preparing-agent-product-setup) uses the
-existing reviewed lift and can request a new testing deployment. Agents do not
-use that browser control or lift ordinary staff holds themselves.
-Without a hold,
-UNKNOWN occupancy alone does not require downtime or a declaration of non-use
-for a disposable non-production lane. It remains UNKNOWN, never `unused`.
-Positive usage, including recent login/session reports, protects a serving or
-unverified lane. Q380's existing verified-down rule can qualify those automated
-positive reports for repair. This is repair eligibility, not an assertion that
-nobody ever used the copy. Initial generation, native rebuild and shared
-disposable admission all use this rule; an invalid lifetime non-use witness
-is never treated more strictly than UNKNOWN or turned into a requirement for
-negative evidence.
-Production admission and release gates are unchanged.
+Place an explicit [staff-testing hold](event-driven-deploys.md#staff-testing-hold)
+before handing a lane to staff. When testing is finished, an administrator can
+lift it using the testing overview or the reviewed `testing-hold-dry-run --lift`
+and `testing-hold-apply` operations. Lane admission uses the tracked
+`staff_testing_hold`. Recent sign-ins, authenticated session files and saved
+usage observations do not refuse a testing or preview operation.
 
-The common disposable guard combines this decision with the existing stopped-container
-restart exception. Runtime recovery, generic-web testing deploy/retry/reset and
-same-artifact restart opt into that shared rule. Verified downtime can qualify
-UNKNOWN running-copy data custody while preserving current bound independent
-production-isolation evidence. It does not rewrite the observation or assert
-positive safety facts. Missing, stale or UNKNOWN isolation still refuses reset,
-deploy and configuration changes; physical separation is readable while down and
-is not replaced by a failed health probe. A known needed copy still blocks those
-operations. The supported configuration-only separation step retains its existing
-`separation_ready` allowance while down. Restarting the exact container preserves
-its configuration and needed data: a stopped original or a monitor-qualified down
-original uses the existing narrower restart exception. Serving/unverified
-lanes still require their current qualification. Retained-data deletion, retirement,
-source setup and other independent resource operations retain their own gates.
-Each caller retains its ownership, key-safety, original-operation and binding
-checks. Native rebuild independently inspects retained backing and candidate
-isolation; in-place deploy/reset/configuration uses its current isolation
-qualification. Running health, identity,
-sanitation and credential checks run on the recovered candidate before it counts
-as healthy or can be published. Down admission is never healthy evidence.
-
-Verified down means every effective application HTTP check has failed in each
-of the same two consecutive monitor scheduler slots inside the preceding two
-cadences, with each latest result less than one cadence old. The scheduler's
-existing slot rule owns this timing; variation in the run's offset inside its
-slot does not disqualify a continuously failing lane.
-All observations must follow the current profile, tracked target and target-ID
-updates and match the monitor's current URLs and expected runtime identity.
-Every probed URL must fail: network/DNS/TLS failure or server error qualifies;
-successful HTTP responses, access refusals, identity mismatch, missing checks,
-skipped checks, unresolved endpoints, future timestamps and stale observations
-do not. Public and declared private checks both count. Provider-only or
-unmonitored states remain unverified. No probe or live action is initiated by
-this decision. The guard logs the durable monitor record IDs and interval;
-the drill also preserves those references in its private admission receipt.
-
-HTTP404 qualifies only with independent host evidence that Odoo's testing web
-cannot serve. Initial generation and its resource/bootstrap rechecks use the
-existing stopped-web usage probe, with matching complete before/after snapshots
-of container identity, state, start time, configuration, mounts and networks.
-That usage probe still requires the database and supported web command.
-Native rebuild instead uses its retained-copy inspection at admission and fresh
-forward checkpoints, including unhealthy web, stopped dependencies or a removed web. Restart
-uses the currently inspected exact web container, stopped or Docker-unhealthy.
-Ambiguous ownership, changed physical custody and unresolved lifecycle states
-remain protected. The normal two-slot, every-URL monitor rule still applies.
-A 404 alone, HTTP401/403, a healthy serving web, production or a staff hold never
-gains this exception. Login/session usage remains UNKNOWN; no positive custody
-or isolation fact is supplied.
-
-These observations describe Launchplane's monitor vantage. A network, DNS or
-TLS fault in that vantage can look like a lane outage even if a person can reach
-it elsewhere. A staff-testing hold remains authoritative regardless of monitor
-results. [Director decision Q380](https://github.com/cbusillo/launchplane/issues/3812#issuecomment-6217513435)
-accepts this bounded monitor-vantage rule for an unheld non-production lane.
-
-The common disposable guard covers runtime repair/deploy, preview operations,
-replacement target setup, held-operation supersession and rehearsal admission.
-The Odoo daily drill uses the same usage decision before queueing and worker
-activation. Its down-lane read still runs the original container, storage,
-network, credential and copy-witness inspections, including protection of an
-already-opened replacement copy. It attempts login-history collection; an
-unavailable history stays UNKNOWN after the independent resource checks pass.
-UNKNOWN is preserved in that scoped receipt, which remains usable only by
-the same continuously leased attempt. Its captured usage revision covers the
-unchanged historical observation if monitoring expires or recovers during the
-attempt; a newer use observation is evaluated again, and holds, needed-copy and
-resource protections are always rechecked. Admission uses the scheduler's clock.
-Reclaim needs new admission and a new captured usage revision.
-Storage maintenance uses the same usage rule before dispatch and at readback:
-deleting retained copies still requires the full fresh custody/isolation guard,
-while capacity-only inspection keeps its independent receiver and copy-witness
-checks without requiring a negative usage read.
-Connection-isolation and environment-staging guards also use the shared usage
-decision. Acknowledged activation/interlock lifting keeps its original explicit
-hold and known-use checks; it has no UNKNOWN usage requirement. Preview operations
-use the common guard. Without stable-lane monitor authority, UNKNOWN preview
-usage may proceed with fresh reproducible-data and isolated-resource evidence;
-positive use still protects the preview.
-Existing preview refresh, never-live retirement and non-destructive isolation
-paths continue to protect known use without demanding a universal negative
-occupancy observation. This change adds no UNKNOWN restriction to those paths.
-Walkthrough account and browser operations also retain known-use protection;
-they do not use the downtime repair exception.
-
-Downtime does not qualify needed-copy custody, physical isolation, secret
-separation, backup, authorization, deployment fences or unknown provider
-effects. Their existing checks still run. In particular, no missing usage
-record becomes a reproducible-data or production-isolation fact. Preserve old
-operations, keys and retained resources when replacing a stranded generation.
-
-Use the existing monitor history and collect immediately before apply;
-a hold or changed recipient still refuses. Queued drills using downtime
-receipts require workers that support UNKNOWN usage admission. Do not rewrite
-receipts or clear fences to roll back.
+Testing copy custody, production resource and credential isolation, backups,
+authorization, deployment fences and release checks still apply. Same-artifact
+restart retains its existing stopped-container and verified-down recovery paths.
+Verified down requires each effective public and private HTTP check to fail in
+the same two consecutive monitor slots, against the current URLs and runtime
+identity. The most recent result must be within the current cadence. HTTP 404
+qualifies only when the inspected Odoo web container is stopped or unhealthy.
+A monitored outage supplies no custody or isolation evidence.
 
 The source accepts exact-scope `disposable_lane_safety` observations on the
 dedicated DB-backed lane record (and a separate collection for filesystem
@@ -620,51 +511,15 @@ staff-testing hold or any required unknown custody/isolation fact refuses the ne
 permission. UNKNOWN usage alone does not require downtime.
 A target ID also bound to another lane refuses it independently of the observation.
 The existing Odoo preview-refresh exception below uses direct resource inspection
-and protected-use reports instead of positive occupancy/custody observations.
+and explicit hold checks.
 Global and lane runtime configuration and secret metadata participate in the binding.
 
-For an Odoo testing lane, `collect` now reads recent successful logins from
-`res_users_log` in a transaction enforced read-only by PostgreSQL and checks the
-running web container's configured filesystem session store. The preceding
-24 hours count for interactive and `authenticate()` logins on every account,
-including administrator and portal accounts, bounded below by the current
-generation's creation boundary. Native copies use their candidate's immutable
-`created_at`; restored generations use their existing `prepared_at` creation
-fact. Completion and later readiness timestamps cannot erase real use that
-started earlier. Copy history newer than creation remains conservative use
-evidence because it cannot be distinguished from a person's activity there.
-The product, context, target and provider compose project must
-match that custody, which is rechecked after the probe. A missing or mismatched
-boundary retains the existing live login/session read, without inventing a
-cutoff or adding a positive-unused admission requirement. Positive use stays
-protective when a generation lookup fails or changes during the probe. An
-otherwise negative result stays UNKNOWN with the failed or changed lookup's
-reason code, preserving any independent current-use observation.
-Authenticated or partially authenticated session files count when Odoo touched
-them in the same window as logins: the last 24 hours, and at or after that
-boundary. Odoo touches a session file while it is in use, so an older file, or
-one whose `deletion_time` has passed, is stale state rather than a person.
-Restored earlier login/session history stays intact and does not establish
-current use. A recent login remains use on its own. Session contents, identifiers, account names and credentials never leave
-the container. The result exposes only two booleans and a bounded `reason_code`. The filesystem check follows
-[Odoo's session storage contract](https://github.com/odoo/odoo/blob/19.0/odoo/http.py),
-without calling methods that create, refresh, migrate or delete session files.
+The service reads the tracked hold and checks current provider placement and
+serving identity using the existing fixed read-only programs. With complete
+durable generation records, the [never-served rule](#never-served-testing-generations)
+can report `unused`. Historical usage fields remain readable for existing records.
+An unavailable provider read preserves its bounded diagnostic.
 
-The service uses its existing registered Dokploy transport and fixed read-only
-programs; the agent needs no host shell or new SSH trust. The tracked compose,
-testing context/instance, local database endpoint, supported web configuration,
-complete single-web/database inventory and unchanged container/placement snapshots
-must agree. Missing databases or session directories, unreadable or malformed
-files, replicas, custom startup, oversized inventories and incomplete/provider
-failures leave usage unknown. A provider authorization denial returns its service
-trace and is never retried with another identity. Complete negative login
-and session reads can produce `unused`. The separate
-[never-served rule](#never-served-testing-generations) can also qualify non-use
-from complete durable generation records; staff holds protect both paths.
-Collection probes held testing lanes too. An `isolation_staging` hold does not
-hide current use; a `staff_testing` hold remains independently protective even
-when the probe reports unused or UNKNOWN. Inspect reads the collected facts,
-and rebuild admission runs the same generation-bounded reader afresh.
 Other drivers and previews retain their existing collection behavior.
 Resource collection inspects eligible resettable Odoo testing copies on both
 healthy and down lanes when no staff-testing hold is active. A successful
@@ -677,17 +532,14 @@ exception text, command lines, session identifiers, account names or topology.
 The bounded client preserves that code and rejects malformed diagnostics.
 A code introduced by a newer service is mapped to `diagnostics_unrecognized`
 without echoing it, preserving validated facts and the trace. Such a code cannot
-qualify non-use: when diagnostics are present, `unused` requires `complete`
-for runtime reads or `never_served` for the durable generation proof. A
+qualify the durable generation proof, which reports `never_served`. A
 service image predating diagnostics is reported as `diagnostics_unavailable`;
 that means deploy the compatible collector before diagnosing the lane, not that
 any particular runtime checkpoint failed. Inspecting only the binding does not
 run the probe.
 
-An unhealthy web container can qualify if the supported Odoo process still
-serves the matching configuration and both login and session reads complete
-negative, with unchanged container and provider snapshots. Health alone proves
-neither use nor non-use. `serving_process_absent` means the running container has
+An unhealthy web container can report a verified serving process when Odoo serves
+the matching configuration and the container and provider snapshots agree. `serving_process_absent` means the running container has
 no qualifying Odoo process (for example, it is waiting at a startup gate);
 `serving_configuration_mismatch` means the observed process arguments do not
 qualify the configured session store. Neither permits treating an empty or
@@ -821,8 +673,7 @@ restore checks remain in their existing drivers.
 
 A bounded Director-agent refresh of an active, uniquely owned PR preview collects
 actual Docker resource evidence inside the normal service-issued plan/apply path.
-It requires no invented `unused` or `reproducible` fact. A staff hold or recorded
-`in_use`, `only_copy` or shared-resource exception still refuses, even after expiry.
+It requires no invented `unused` or `reproducible` fact. An explicit staff hold, `only_copy` or a shared-resource exception still refuses.
 Positive observations do not grant admission. Destroy and testing retain their
 existing qualification paths.
 
@@ -1785,7 +1636,7 @@ records the safe refusal cause. A lost checkpoint reply returns that original
 failure even while application preparation is incomplete, provided no original
 candidate writer remains unresolved. Terminal recovery binds the original
 authority digest, candidate target and available application plan. A fresh inspection
-can then admit a new rebuild using current settings. Staff holds, current use
+can then admit a new rebuild using current settings. Staff holds
 and unfinished provider work remain pending with their concrete reason. After
 route or retirement intent, recovery continues under the original fences and
 requires outcome/exclusion proof. Pending causes are retained in queue evidence
@@ -1980,7 +1831,7 @@ current-release inputs and forward-build guard; an unavailable current manifest
 cannot silently move testing to its ancestor. The audit reason is prefilled and may be edited; a ready
 lane can be rebuilt with the primary button without entering build IDs or text.
 `GET /v1/products/{product}/testing-rebuild/inputs`
-reads that selection, actual retained-copy/route admission, current use/hold and
+reads that selection, actual retained-copy/route admission, current hold and
 generated credential provenance. It does not record an artifact, reserve a copy,
 create a lease or dispatch a mutation. Its `candidate_verification: pending`
 does not prove a new copy or completed restore. The worker still checks the
@@ -2247,8 +2098,7 @@ payload filter as usage readback; unrecognized probe output remains
 `probe_result_invalid`. Other refusals and generic messages keep their existing
 behavior. No observation is published by a failed qualification.
 
-For Odoo testing, the read-only login/session probe described above can also
-publish `unused`. On a verified-down lane with a resettable data policy and a
+On a lane with a resettable data policy and a
 current completed service-created testing generation, collection can independently
 reinspect its original physical containers, storage, networks and copy binding
 through the fixed receiver, without requiring login history. Only a passing
@@ -2257,11 +2107,10 @@ or failed inspection leaves those facts unknown; it never substitutes downtime
 for a resource proof. A provider refusal returns authorization_denied with its
 trace, without another identity or transport.
 
-Collection retains known use, only-copy, shared-resource and separation-staging
-protection. Use the existing acknowledged activation path for staged separation.
+Collection retains only-copy, shared-resource and separation-staging protection. Use the existing acknowledged activation path for staged separation.
 The existing `clear` then fresh `collect` path removes the whole observation, so
 use it only after verifying that every protection on that row is resolved,
-including any needed copy or current use; otherwise retain the row and its
+including any needed copy; otherwise retain the row and its
 protections. Collection alone never erases resource protection. It also retains independent
 fresh custody/isolation facts on the same binding, capped at their original expiry;
 collection cannot renew an old proof. A new physical inspection can publish a fresh
@@ -3232,30 +3081,12 @@ operation rather than recapturing or replacing it. Recurring lane slots are spre
 deterministically across the day. A late success updates the current evidence
 with `late_completion`; the original deadline failure remains alertable.
 
-Admission requires a completed qualified fresh testing generation. Under Director
-decision Q347, the service reads successful-login history (`res_users_log`) on
-that exact testing database over the preceding 24 hours, starting no earlier
-than preparation of the testing copy, and the existing staff
-hold. Every account counts, including staff, Client, portal and administrator
-accounts; no maintained account list or current-use registry is required. The
-read excludes logins older than copy preparation, uses a read-only SQL transaction,
-creates no Odoo login, and returns only a
-boolean. A hold skips the daily slot. On a serving or unverified lane, recent
-sign-ins or an unreadable check also skip the slot with
-a value-free reason on the lane's drill evidence. Missing tables/databases,
-runtime mismatch, provider refusal, incomplete reads and unavailable credentials
-cannot mean idle. This is the agreed recent-use check, not proof that an old
-browser session has ended; staff should hold the lane before testing.
-Preparation is the earliest existing safe boundary: a testing sign-in before
-final health completion still counts. Production logins captured after preparation
-can also cause a conservative skip; no later timestamp is used to erase that
-uncertainty or testing activity.
-The same-product restore policy, existing lane-local credential separation,
-exclusive context/target ownership, actual storage/network inspection and
-pre-registry sanitization remain mandatory. The same bounded receiver inspection
-used by restoration checks actual containers, storage backing paths, network
-isolation and the completed database's copy witness before the login read.
-Recorded use, only-copy custody, shared resources or another lane operation also
+Admission requires a completed qualified fresh testing generation and checks the
+tracked staff hold. The same-product restore policy, lane-local credential
+separation, exclusive ownership, actual storage and network inspection, and
+pre-registry sanitization remain mandatory. The fixed receiver checks containers,
+backing storage, network isolation and the completed database's copy witness.
+An explicit hold, only-copy custody, shared resources or another lane operation
 skip that day's drill, even if the protective report expired. Failed source,
 artifact or restore prerequisites still fail and alert. Unknown or expired
 general observations do not block this scoped check and are never renewed or
@@ -3278,44 +3109,27 @@ Queueing archives the prior generation and planned copy in the private slot
 receipt without changing the running lane's settings. After its hold check,
 the worker atomically selects a new service-named testing database and matching
 filestore path and activates that exact generation under its current lease.
-It repeats login-history, hold, credential and resource admission; changed
-source/configuration refuses before selection. General collector rows are never
-rebound or renewed. Its accepted snapshot is stored on the active worker attempt;
-an unchanged snapshot
-does not expire in the middle of that continuously leased restore. A reclaimed
-attempt requires fresh admission. It reads login history from the original served database and its committed
-copy witness, including when web is stopped or the new copy is incomplete;
-copied production login rows in the new database cannot stand in for testing use.
-An unavailable original login database or failed history query leaves occupancy
-UNKNOWN after the independent resource/copy inspection succeeds. It never
-becomes non-use. The service writes the scoped activation receipt under its
-activation lock, and continuation checks its worker attempt and current generation
-binding. The existing verified-down rule still qualifies historical
-positive use; new positive use and a current hold retain their checks. A provider
+It repeats hold, credential and resource admission. Changed source or configuration
+refuses before selection. General collector rows keep their own binding and
+expiry. The worker keeps the accepted custody and isolation snapshot on its
+current attempt. Reclaim verifies the original database witness and checks that
+the replacement has never reached its web-start gate. A provider
 authorization denial remains a denial and escapes admission without another read
 or identity. The scheduler records `authorization_denied` against the original
 admission revision, with no queued operation, so an unchanged poll cannot repeat
 that denied read. A failed physical/copy inspection supplies no resource proof.
-The fixed host program reports actual Docker-daemon authority refusals as denied
-in its inspection modes; this does not describe storage maintenance's per-copy
-deferral handling. A command failing inside the container, including a local file
-permission or database-password failure, remains a non-denial: a failed operation,
-or UNKNOWN occupancy for the login-history read after resource checks pass. It
-does not claim that the provider denied its identity.
-This also applies when Launchplane's own stop or stalled operation caused the
-downtime: excluding that cause would recreate a repair deadlock. The original
-database is retained and the already-opened new-copy gate below still protects
-testers; an explicit staff-testing hold always refuses the operation.
+The fixed host program reports Docker-daemon authorization refusals as denied.
+A failed physical inspection supplies no resource proof.
+
 If the selected new copy already has its web-start gate, reclaim
 skips and preserves it: people may have used it before final completion was
 recorded. A stopped web process alone does not erase that gate's protection.
 A running container still waiting behind that gate can resume an unopened copy.
-Every provider checkpoint rechecks the generation, admitted use/custody/isolation facts and
+Every provider checkpoint rechecks the generation, admitted custody and isolation facts and
 current hold. The normal replacement recovery guard also binds the profile,
 runtime configuration and source/secret metadata before provider effects and
 refuses authority drift. Routine renewal of the general observation does not
-cancel a running copy. A sign-in before activation
-or a staff hold therefore protects the lane even after queueing. Protect a
+cancel a running copy. A staff hold protects the lane even after queueing. Protect a
 lane through the existing staff-testing hold before starting a session. Unknown
 or expired observations cannot substitute for that hold.
 
@@ -3327,7 +3141,7 @@ removed before the first registry process. The immediate completed predecessor,
 initial bootstrap database and current selection are retained. Disposal runs
 before a later drill selects its new database, independently of that new copy's
 health. Up to four outstanding slot receipts are reconciled per worker pass,
-oldest first, against fresh authoritative unused/reproducible/isolated facts,
+oldest first, against fresh custody and isolation facts,
 no hold, unchanged resource allocation and actual container/backing-consumer
 inspection. The same host lock excludes restore and cleanup processes. A copy
 must have its exact committed database witness; DROP uses neither FORCE nor
@@ -3470,7 +3284,7 @@ keeps the original generation and its budget.
 The guarded terminal program send has its own bounded deadline; expiry shuts
 down that connection and retains original-key uncertainty. Alert delivery writes
 only delivery fields for its original failure, and cannot overwrite worker
-storage/disposal evidence. A hold or positive use report arriving while a completed
+storage/disposal evidence. A hold arriving while a completed
 cleanup result is in flight preserves that result but skips the new activation.
 
 ## Initial fresh Odoo testing generation

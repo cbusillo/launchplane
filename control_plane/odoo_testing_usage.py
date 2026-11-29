@@ -1,23 +1,20 @@
-"""Value-free occupancy reads through the service's existing provider transport."""
+"""Read serving identity and preview isolation without probing user activity."""
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
 import base64
 import inspect
 import hashlib
 import json
 from urllib.parse import parse_qsl, unquote, urlsplit
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 import click
-from sqlalchemy.exc import SQLAlchemyError
 from websockets.exceptions import WebSocketException
 
 from control_plane._odoo_copy_runtime_guard import COPY_RUNTIME_INSPECTION_LIBRARY
 from control_plane.copy_readback_diagnostics import ReadbackPredicate
 from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
-from control_plane.contracts.testing_candidate_application import candidate_compose_project_matches
 from control_plane.dokploy import api, source
 from control_plane.dokploy.compose import (
     ODOO_DATABASE_IMAGE,
@@ -26,10 +23,6 @@ from control_plane.dokploy.compose import (
 )
 from control_plane.dokploy.cutover_writer_capabilities import SUPPORTED_SERVER_WIDE_MODULES
 from control_plane.dokploy.native_copy_stream import _read_remote, NativeSourceAuthorizationDenied
-
-if TYPE_CHECKING:
-    from control_plane.storage.postgres import PostgresRecordStore
-
 
 # Public diagnostics are a closed vocabulary, never exception text or topology.
 ODOO_USAGE_PROBE_REASON_CODES = frozenset(
@@ -41,11 +34,7 @@ ODOO_USAGE_PROBE_REASON_CODES = frozenset(
         "credential_inventory_shape",
         "credential_inventory_unavailable",
         "credential_inventory_value_size",
-        "database_cleanup_unavailable",
-        "database_connection_unavailable",
-        "database_driver_unavailable",
         "database_network_unavailable",
-        "login_history_unavailable",
         "probe_result_invalid",
         "process_inventory_unavailable",
         "runtime_changed",
@@ -55,13 +44,6 @@ ODOO_USAGE_PROBE_REASON_CODES = frozenset(
         "serving_process_absent",
         "serving_container_absent",
         "serving_container_stopped",
-        "session_alias_unsupported",
-        "session_file_unavailable",
-        "session_file_unreadable",
-        "session_inventory_exceeds_bound",
-        "session_layout_unsupported",
-        "session_location_unavailable",
-        "session_store_unavailable",
         "testing_environment_unavailable",
         "testing_identity_mismatch",
         "unsupported_lane",
@@ -73,8 +55,6 @@ ODOO_USAGE_PROBE_REASON_CODES = frozenset(
 ODOO_USAGE_REASON_CODES = ODOO_USAGE_PROBE_REASON_CODES | frozenset(
     [
         "complete",
-        "generation_boundary_unavailable",
-        "generation_changed",
         "diagnostics_unavailable",
         "diagnostics_unrecognized",
         "not_collected",
@@ -98,25 +78,20 @@ ODOO_USAGE_REASON_CODES = ODOO_USAGE_PROBE_REASON_CODES | frozenset(
 @dataclass(frozen=True)
 class OdooTestingUsage:
     usage: Literal["unknown", "unused", "in_use"] = "unknown"
-    recent_signins: bool | None = None
-    authenticated_sessions: bool | None = None
     reason_code: str = "not_collected"
 
     proof_sha256: str = ""
     never_served_candidate: bool = False
     resources_qualified: bool = False
     credential_hashes: tuple[str, ...] = field(default=(), repr=False)
-    actors: tuple[str, ...] = ()
-    since: datetime | None = None
-    valid_until: datetime | None = None
 
     def payload(self) -> dict[str, object]:
         return {
-            "recent_signins": self.recent_signins,
-            "authenticated_sessions": self.authenticated_sessions,
-            "actors": self.actors,
-            "since": self.since.isoformat() if self.since else None,
-            "valid_until": self.valid_until.isoformat() if self.valid_until else None,
+            "recent_signins": None,
+            "authenticated_sessions": None,
+            "actors": (),
+            "since": None,
+            "valid_until": None,
             "reason_code": (
                 self.reason_code
                 if self.reason_code in ODOO_USAGE_REASON_CODES
@@ -125,13 +100,9 @@ class OdooTestingUsage:
         }
 
 
-# Runs inside the existing web container. No ORM, registry, HTTP authentication,
-# session-store get/save/GC, account names, tokens or session IDs leave it.
-ODOO_USAGE_CONTAINER_PROGRAM_TEMPLATE = r"""
-import argparse, configparser, json, logging, os, re, stat, time
-from datetime import datetime, timedelta, timezone
+ODOO_RUNTIME_INSPECTION_TEMPLATE = r"""
+import argparse, configparser, json, os, re
 EXPECTED_INSTANCE=__EXPECTED_INSTANCE__
-GENERATION_CREATED_AT=__GENERATION_CREATED_AT__
 from pathlib import Path
 CONFIG_PATH=__CONFIG_PATH__
 SUPPORTED_SERVER_WIDE_MODULES=__SUPPORTED_SERVER_WIDE_MODULES__
@@ -174,7 +145,6 @@ def serving_configured(process, options, database):
         args,unknown=parser.parse_known_args(arguments)
     except (argparse.ArgumentError,SystemExit):
         return False
-    # Reject unknown switches, especially session-directory/config overrides.
     return (not unknown and args.config==CONFIG_PATH and args.database==database
             and (args.data_dir is None or args.data_dir==options.get('data_dir'))
             and (args.addons_path is None or args.addons_path==options.get('addons_path'))
@@ -185,59 +155,8 @@ def serving_configured(process, options, database):
             and args.db_user==options['db_user']
             and args.db_filter=='^'+re.escape(database)+'$')
 
-def abandoned_odoo_session(modified, data, active_after):
-    retired_at=data.get('deletion_time')
-    return modified < active_after or (type(retired_at) in (int,float) and retired_at<=time.time())
-
-def read_sessions(path, database, active_after, evidence=None):
-    global checkpoint
-    checkpoint='session_store_unavailable'
-    if path.is_symlink() or not path.is_dir():
-        raise UsageUnavailable('session_store_unavailable')
-    pending=[path]
-    visited=0
-    used=False
-    while pending:
-        checkpoint='session_store_unavailable'
-        current=pending.pop()
-        for entry in current.iterdir():
-            checkpoint='session_file_unavailable'
-            visited+=1
-            if visited>20000:
-                raise UsageUnavailable('session_inventory_exceeds_bound')
-            info=entry.lstat()
-            if stat.S_ISLNK(info.st_mode):
-                raise UsageUnavailable('session_alias_unsupported')
-            if stat.S_ISDIR(info.st_mode):
-                if current!=path:
-                    raise UsageUnavailable('session_layout_unsupported')
-                pending.append(entry)
-                continue
-            if not stat.S_ISREG(info.st_mode) or info.st_size>1024*1024:
-                raise UsageUnavailable('session_file_unavailable')
-            # Include legacy flat files and in-progress writes. Incomplete JSON
-            # cannot establish absence. Never deserialize executable pickle data.
-            checkpoint='session_file_unreadable'
-            with entry.open(encoding='utf-8') as handle:
-                data=json.load(handle)
-            if not isinstance(data,dict):
-                raise UsageUnavailable('session_file_unreadable')
-            if GENERATION_CREATED_AT is not None and info.st_mtime < GENERATION_CREATED_AT:
-                continue
-            if abandoned_odoo_session(info.st_mtime,data,active_after):
-                continue
-            if data.get('db')==database and (data.get('uid') or data.get('pre_uid')):
-                used=True
-                user=data.get('uid') or data.get('pre_uid')
-                if evidence is not None and type(user) is int and user>0:
-                    evidence.setdefault('actors',set()).add('odoo-user:'+str(user))
-                    evidence['since']=min(evidence.get('since',info.st_mtime),info.st_mtime)
-    return used
-
 def probe():
     global checkpoint
-    checkpoint='database_driver_unavailable'
-    import psycopg2
     checkpoint='testing_environment_unavailable'
     if os.environ.get('PLATFORM_INSTANCE')!=EXPECTED_INSTANCE:
         raise UsageUnavailable('unsupported_lane')
@@ -257,57 +176,10 @@ def probe():
         raise UsageUnavailable('web_configuration_unavailable')
     if options.get('db_name')!=database or options.get('db_host')!='database':
         raise UsageUnavailable('web_database_mismatch')
-    checkpoint='session_location_unavailable'
-    data_dir=Path(options['data_dir'])
-    if not data_dir.is_absolute():
-        raise UsageUnavailable('session_location_unavailable')
-    # The supported startup hands this configuration to Odoo. A waiting gate,
-    # custom command or another config cannot qualify this read.
     if not all(serving_configured(p,options,database) for p in odoo_processes):
         raise UsageUnavailable('serving_configuration_mismatch')
-    evidence={}
-    checkpoint='database_connection_unavailable'
-    connection=psycopg2.connect(
-        host='database',port=options.get('db_port') or '5432',
-        user=options['db_user'],password=options['db_password'],
-        dbname=database,connect_timeout=5,
-        options='-c default_transaction_read_only=on -c statement_timeout=10000',
-    )
-    try:
-        checkpoint='login_history_unavailable'
-        with connection.cursor() as cursor:
-            cursor.execute('SET TRANSACTION READ ONLY')
-            since=datetime.now(timezone.utc)-timedelta(hours=24)
-            if GENERATION_CREATED_AT is not None:
-                since=max(since,datetime.fromtimestamp(GENERATION_CREATED_AT,timezone.utc))
-            active_after=since.timestamp()
-            session_use=read_sessions(data_dir/'sessions',database,active_after,evidence)
-            parameters=(since.replace(tzinfo=None).isoformat(sep=' '),)
-            cursor.execute("SELECT EXISTS (SELECT 1 FROM res_users_log WHERE create_date >= %s)",parameters)
-            recent=cursor.fetchone()[0]
-            if type(recent) is not bool:
-                raise UsageUnavailable('login_history_unavailable')
-            if recent:
-                try:
-                    cursor.execute("SELECT create_uid, min(create_date) FROM res_users_log WHERE create_date >= %s GROUP BY create_uid ORDER BY create_uid LIMIT 256",parameters)
-                    for user,since in cursor.fetchall():
-                        if type(user) is int and user>0:
-                            evidence.setdefault('actors',set()).add('odoo-user:'+str(user))
-                        if isinstance(since,datetime):
-                            stamp=since.replace(tzinfo=timezone.utc).timestamp()
-                            evidence['since']=min(evidence.get('since',stamp),stamp)
-                except Exception:
-                    logging.warning('Optional testing-use actor metadata is unavailable.')
-        checkpoint='database_cleanup_unavailable'
-        connection.rollback()
-    finally:
-        connection.close()
-    # Scan again after SQL: a login during collection must not be hidden behind
-    # an earlier empty session inventory. No scan refreshes session timestamps.
-    session_use=read_sessions(data_dir/'sessions',database,active_after,evidence) or session_use
-    return {'type':'complete','recent_signins':recent,'authenticated_sessions':session_use,
-            'actors':sorted(evidence.get('actors',()))[:256],
-            'since':datetime.fromtimestamp(evidence['since'],timezone.utc).isoformat() if 'since' in evidence else None}
+
+    return {'type':'complete'}
 
 if __name__=='__main__':
     try:
@@ -322,20 +194,10 @@ if __name__=='__main__':
 )
 
 
-def odoo_usage_container_program(
-    instance: str, *, generation_created_at: datetime | None = None
-) -> str:
+def odoo_runtime_inspection_program(instance: str) -> str:
     if instance not in {"testing", "preview"}:
         raise ValueError("unsupported_lane")
-    return ODOO_USAGE_CONTAINER_PROGRAM_TEMPLATE.replace(
-        "__EXPECTED_INSTANCE__", repr(instance)
-    ).replace(
-        "__GENERATION_CREATED_AT__",
-        repr(generation_created_at.timestamp() if generation_created_at is not None else None),
-    )
-
-
-ODOO_TESTING_USAGE_CONTAINER_PROGRAM = odoo_usage_container_program("testing")
+    return ODOO_RUNTIME_INSPECTION_TEMPLATE.replace("__EXPECTED_INSTANCE__", repr(instance))
 
 
 MAX_CREDENTIAL_CANDIDATES = 4096
@@ -406,7 +268,7 @@ def credential_candidates(values: dict[str, str]) -> set[tuple[str, str]]:
     return candidates
 
 
-ODOO_TESTING_USAGE_HOST_PROGRAM = (
+ODOO_RUNTIME_INSPECTION_HOST_PROGRAM = (
     COPY_RUNTIME_INSPECTION_LIBRARY
     + f"MAX_CREDENTIAL_CANDIDATES={MAX_CREDENTIAL_CANDIDATES}\n"
     + f"MAX_CREDENTIAL_VALUE_LENGTH={MAX_CREDENTIAL_VALUE_LENGTH}\n"
@@ -460,7 +322,6 @@ def containers():
     env=dict(item.split('=',1) for item in web['Config']['Env'] if '=' in item)
     if env.get('PLATFORM_CONTEXT')!=spec['context'] or env.get('PLATFORM_INSTANCE')!=spec.get('instance','testing') or env.get('ODOO_DB_HOST')!='database':
         raise UsageUnavailable('testing_identity_mismatch')
-    # A custom startup may select a different config/session store.
     command=web['Config'].get('Cmd') or []
     if not any(START_COMMAND in arg for arg in command):
         raise UsageUnavailable('web_command_unsupported')
@@ -580,63 +441,13 @@ except Exception:
 )
 
 
-def testing_usage_generation_created_at(
-    store: "PostgresRecordStore | None",
-    *,
-    product: str,
-    target: DokployTargetRecord,
-    target_id: DokployTargetIdRecord,
-    project: str,
-) -> datetime | None:
-    if (
-        store is None
-        or not product
-        or (target.context, target.instance) != (target_id.context, target_id.instance)
-    ):
-        return None
-    generation = store.read_fresh_odoo_testing_generation(product, target.context)
-    candidate = store.find_testing_candidate_by_target(target_id.target_id)
-    generation_matches = generation is not None and (
-        (generation.product, generation.context, generation.instance, generation.target_id)
-        == (product, target.context, "testing", target_id.target_id)
-        and candidate_compose_project_matches(generation.namespace, project)
-    )
-    if (
-        candidate is not None
-        and (candidate.product, candidate.context, candidate.compose_id)
-        == (
-            product,
-            target.context,
-            target_id.target_id,
-        )
-        and candidate_compose_project_matches(candidate.namespace, project)
-    ):
-        if (
-            generation_matches
-            and generation is not None
-            and generation.operation_id != candidate.operation_id
-        ):
-            return None
-        created = candidate.created_at
-    elif generation_matches and generation is not None:
-        try:
-            created = datetime.fromisoformat(generation.prepared_at)
-        except ValueError:
-            return None
-    else:
-        return None
-    return created if created.utcoffset() is not None and created <= datetime.now(UTC) else None
-
-
-def read_odoo_testing_usage(
+def inspect_odoo_lane_runtime(
     *,
     target: DokployTargetRecord,
     target_id: DokployTargetIdRecord,
     control_plane_root: Path,
     database_url: str,
     preview_spec: dict[str, object] | None = None,
-    record_store: "PostgresRecordStore | None" = None,
-    product: str = "",
 ) -> OdooTestingUsage:
     if target.target_type != "compose" or (preview_spec is None and target.instance != "testing"):
         return OdooTestingUsage(reason_code="unsupported_lane")
@@ -654,34 +465,19 @@ def read_odoo_testing_usage(
         project = str(provider.get("appName") or "")
         if not project:
             return OdooTestingUsage(reason_code="provider_target_unavailable")
-        checkpoint = "generation_boundary_unavailable"
-        generation_created_at = None
-        boundary_unavailable = False
-        if preview_spec is None:
-            try:
-                generation_created_at = testing_usage_generation_created_at(
-                    record_store,
-                    product=product,
-                    target=target,
-                    target_id=target_id,
-                    project=project,
-                )
-            except (SQLAlchemyError, ValueError, OSError):
-                boundary_unavailable = True
         frames: list[dict[str, object]] = []
         checkpoint = "provider_transport_unavailable"
         _read_remote(
             host=host,
             token=token,
             server_id=str(provider.get("serverId") or ""),
-            program=ODOO_TESTING_USAGE_HOST_PROGRAM,
+            program=ODOO_RUNTIME_INSPECTION_HOST_PROGRAM,
             payload={
                 "project": project,
                 "context": target.context,
                 "instance": "preview" if preview_spec is not None else "testing",
-                "container_program": odoo_usage_container_program(
-                    "preview" if preview_spec is not None else "testing",
-                    generation_created_at=generation_created_at,
+                "container_program": odoo_runtime_inspection_program(
+                    "preview" if preview_spec is not None else "testing"
                 ),
                 **(
                     {
@@ -734,26 +530,14 @@ def read_odoo_testing_usage(
                 return OdooTestingUsage(reason_code=reason)
         if (
             len(frames) != 1
-            or set(frames[0]) - {"actors", "since"}
-            != {"type", "recent_signins", "authenticated_sessions"}
+            or set(frames[0])
+            != {"type"}
             | ({"resources_qualified", "credential_hashes"} if preview_spec is not None else set())
             or frames[0]["type"] != "complete"
             or preview_spec is not None
             and frames[0].get("resources_qualified") is not True
         ):
             return OdooTestingUsage(reason_code="probe_result_invalid")
-        recent, sessions = frames[0]["recent_signins"], frames[0]["authenticated_sessions"]
-        if type(recent) is not bool or type(sessions) is not bool:
-            return OdooTestingUsage(reason_code="probe_result_invalid")
-        if preview_spec is None and not (recent or sessions):
-            if boundary_unavailable:
-                return OdooTestingUsage(reason_code="generation_boundary_unavailable")
-            checkpoint = "generation_boundary_unavailable"
-            if generation_created_at != testing_usage_generation_created_at(
-                record_store, product=product, target=target, target_id=target_id, project=project
-            ):
-                return OdooTestingUsage(reason_code="generation_changed")
-            checkpoint = "probe_result_invalid"
         hashes = frames[0].get("credential_hashes", [])
         if not isinstance(hashes, list):
             return OdooTestingUsage(reason_code="probe_result_invalid")
@@ -767,39 +551,10 @@ def read_odoo_testing_usage(
             )
         ):
             return OdooTestingUsage(reason_code="probe_result_invalid")
-        observed = datetime.now(UTC)
-        actors = frames[0].get("actors", [])
-        since = frames[0].get("since")
-        if (
-            not isinstance(actors, list)
-            or len(actors) > 256
-            or any(
-                not isinstance(actor, str)
-                or not actor.startswith("odoo-user:")
-                or not actor.removeprefix("odoo-user:").isascii()
-                or not actor.removeprefix("odoo-user:").isdigit()
-                for actor in actors
-            )
-        ):
-            actors = []
-        try:
-            recorded_since = datetime.fromisoformat(since) if isinstance(since, str) else None
-        except ValueError:
-            recorded_since = None
-        if recorded_since is not None and (
-            recorded_since.utcoffset() is None or recorded_since > observed
-        ):
-            recorded_since = None
         return OdooTestingUsage(
-            "in_use" if recent or sessions else "unused",
-            recent,
-            sessions,
-            "complete",
+            reason_code="complete",
             resources_qualified=preview_spec is not None,
             credential_hashes=tuple(hashes),
-            actors=tuple(actors),
-            since=recorded_since,
-            valid_until=observed + timedelta(minutes=5) if recent or sessions else None,
         )
     except NativeSourceAuthorizationDenied:
         raise
@@ -815,6 +570,5 @@ def read_odoo_testing_usage(
         AttributeError,
         WebSocketException,
         click.ClickException,
-        SQLAlchemyError,
     ):
         return OdooTestingUsage(reason_code=checkpoint)

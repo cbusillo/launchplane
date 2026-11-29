@@ -227,7 +227,7 @@ class NeverServedTestingTests(unittest.TestCase):
         )
         self.assertEqual(qualified.usage, "unknown")
         bindings.safety = evidence.model_copy(
-            update={"usage": "in_use", "usage_evidence": "fresh-login-history"}
+            update={"data": "only_copy", "data_evidence": "needed-copy"}
         )
         with self.assertRaises(DisposableLaneSafetyUnknown):
             require_disposable_lane(
@@ -285,8 +285,6 @@ class NeverServedTestingTests(unittest.TestCase):
         result = self.read()
         self.assertEqual(result.usage, "unused")
         self.assertEqual(result.reason_code, "never_served")
-        self.assertIsNone(result.recent_signins)
-        self.assertIsNone(result.authenticated_sessions)
         self.assertTrue(result.proof_sha256)
         self.assertEqual(self.read(), result)
 
@@ -712,7 +710,7 @@ class NeverServedHttpTests(unittest.IsolatedAsyncioTestCase):
                     return dict(response.json()["result"])
 
                 with patch(
-                    "control_plane.http_app.read_odoo_testing_usage",
+                    "control_plane.http_app.inspect_odoo_lane_runtime",
                     return_value=OdooTestingUsage(
                         reason_code="serving_container_absent",
                         never_served_candidate=True,
@@ -720,12 +718,9 @@ class NeverServedHttpTests(unittest.IsolatedAsyncioTestCase):
                 ):
                     first = await collect()
                 with patch(
-                    "control_plane.http_app.read_odoo_testing_usage",
+                    "control_plane.http_app.inspect_odoo_lane_runtime",
                     return_value=OdooTestingUsage(
-                        "in_use",
-                        True,
-                        True,
-                        "complete",
+                        reason_code="complete",
                     ),
                 ):
                     positive = await collect()
@@ -734,12 +729,12 @@ class NeverServedHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(first["production_resources"], changes["production_resources"])
                 self.assertEqual(positive["data"], first["data"])
                 self.assertEqual(positive["production_resources"], first["production_resources"])
-                self.assertEqual(positive["usage"], "in_use")
-                self.assertEqual(fixture.read().usage, "unknown")
+                self.assertEqual(positive["usage"], "unknown")
+                self.assertEqual(fixture.read().usage, "unused")
                 fixture.store.clear_disposable_lane_safety(
                     fixture.product, fixture.context, "testing"
                 )
-                self.assertEqual(fixture.read().usage, "unknown")
+                self.assertEqual(fixture.read().usage, "unused")
 
     async def test_unavailable_runtime_uses_only_complete_service_records(self) -> None:
         from unittest.mock import patch
@@ -751,7 +746,7 @@ class NeverServedHttpTests(unittest.IsolatedAsyncioTestCase):
         app = fixture.fixture.fixture.app
         body = {"product": fixture.product, "context": fixture.context, "instance": "testing"}
         with patch(
-            "control_plane.http_app.read_odoo_testing_usage",
+            "control_plane.http_app.inspect_odoo_lane_runtime",
             return_value=OdooTestingUsage(
                 reason_code="serving_container_absent", never_served_candidate=True
             ),
@@ -808,8 +803,6 @@ class NeverServedHttpTests(unittest.IsolatedAsyncioTestCase):
         body = {"product": fixture.product, "context": fixture.context, "instance": "testing"}
         for reason in (
             "web_configuration_unavailable",
-            "session_file_unreadable",
-            "login_history_unavailable",
             "runtime_changed",
             "serving_history_present",
             "serving_process_absent",
@@ -817,7 +810,7 @@ class NeverServedHttpTests(unittest.IsolatedAsyncioTestCase):
             with (
                 self.subTest(reason=reason),
                 patch(
-                    "control_plane.http_app.read_odoo_testing_usage",
+                    "control_plane.http_app.inspect_odoo_lane_runtime",
                     return_value=OdooTestingUsage(reason_code=reason),
                 ),
             ):

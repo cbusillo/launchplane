@@ -381,7 +381,6 @@ class PublishedTestingCopyTests(unittest.TestCase):
         try:
             fixture.prepare()
             fixture.publish()
-            from datetime import datetime, timezone
             from control_plane.contracts.dokploy_target_record import DokployTargetStaffTestingHold
             from control_plane.disposable_lane_collection import collect_testing_resource_facts
             from control_plane.contracts.product_profile_record import ProductOdooLaneDataPolicy
@@ -415,7 +414,7 @@ class PublishedTestingCopyTests(unittest.TestCase):
             fixture.store.write_dokploy_target_record(target)
             with (
                 patch(
-                    "control_plane.odoo_testing_drill_usage.read_drill_recent_signins",
+                    "control_plane.odoo_testing_drill_usage.inspect_drill_testing_copy",
                     return_value=None,
                 ) as inspect,
                 patch(
@@ -426,7 +425,6 @@ class PublishedTestingCopyTests(unittest.TestCase):
                     fixture.store,
                     product=fixture.candidate.product,
                     context=fixture.candidate.context,
-                    now=datetime.now(timezone.utc),
                 )
                 assert facts is not None
                 self.assertEqual(facts.get("production_resources"), "isolated")
@@ -451,7 +449,6 @@ class PublishedTestingCopyTests(unittest.TestCase):
                         fixture.store,
                         product=fixture.candidate.product,
                         context=fixture.candidate.context,
-                        now=datetime.now(timezone.utc),
                     ),
                     {},
                 )
@@ -463,7 +460,6 @@ class PublishedTestingCopyTests(unittest.TestCase):
                         fixture.store,
                         product=fixture.candidate.product,
                         context=fixture.candidate.context,
-                        now=datetime.now(timezone.utc),
                     )
                 )
                 inspect.assert_not_called()
@@ -477,7 +473,6 @@ class PublishedTestingCopyTests(unittest.TestCase):
                         fixture.store,
                         product=fixture.candidate.product,
                         context=fixture.candidate.context,
-                        now=datetime.now(timezone.utc),
                     )
                 )
                 inspect.assert_not_called()

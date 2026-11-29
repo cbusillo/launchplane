@@ -964,121 +964,6 @@ class AlembicFixtureConfigTests(unittest.TestCase):
                 self.assertEqual(restored_url, database_url)
 
 
-class RealPostgresOdooUsageTests(unittest.TestCase):
-    def test_observation_time_comes_from_the_shared_database_clock(self) -> None:
-        with _store_for_fresh_head_database() as store:
-            with store._engine.connect() as connection:
-                before = connection.scalar(text("SELECT clock_timestamp()"))
-                observed = store.disposable_lane_observation_time()
-                after = connection.scalar(text("SELECT clock_timestamp()"))
-            self.assertLessEqual(before, observed)
-            self.assertLessEqual(observed, after)
-
-    def test_concurrent_collectors_preserve_newer_in_use_evidence(self) -> None:
-        from control_plane.contracts.disposable_lane import DisposableLaneSafety
-
-        with _store_for_fresh_head_database() as store:
-            now = datetime.now(timezone.utc)
-            old = DisposableLaneSafety(
-                product="fixture",
-                context="fixture",
-                instance="testing",
-                observed_by="fixture",
-                observer_kind="director_agent",
-                binding_sha256="a" * 64,
-                usage="unused",
-                usage_evidence="fixture:usage",
-                observed_at=now - timedelta(seconds=2),
-                expires_at=now + timedelta(seconds=300),
-            )
-            newer = old.model_copy(
-                update={"usage": "in_use", "observed_at": now - timedelta(seconds=1)}
-            )
-            barrier = threading.Barrier(2)
-
-            def publish(record: DisposableLaneSafety) -> bool:
-                barrier.wait(timeout=5)
-                return store.publish_collected_disposable_lane_safety(record)
-
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                attempts = [pool.submit(publish, record) for record in (old, newer)]
-                for attempt in attempts:
-                    attempt.result(timeout=10)
-            self.assertEqual(
-                store.read_disposable_lane_safety("fixture", "fixture", "testing"), newer
-            )
-
-    def test_login_window_and_read_only_probe_leave_application_data_unchanged(self) -> None:
-        import psycopg
-        from types import ModuleType, SimpleNamespace
-        from unittest.mock import MagicMock
-        from control_plane.odoo_testing_usage import ODOO_TESTING_USAGE_CONTAINER_PROGRAM
-        from control_plane.dokploy.compose import ODOO_WEB_CONFIG_PATH
-        from tests.test_odoo_testing_usage import supported_odoo_argv
-
-        with _isolated_postgres_database() as url, TemporaryDirectory() as directory:
-            conninfo = (
-                make_url(url).set(drivername="postgresql").render_as_string(hide_password=False)
-            )
-            database = make_url(url).database
-            root = Path(directory)
-            (root / "sessions").mkdir()
-            with psycopg.connect(conninfo) as owner:
-                owner.execute(
-                    "CREATE TABLE res_users_log (create_uid integer, create_date timestamp)"
-                )
-                owner.execute("CREATE TABLE ir_config_parameter (key varchar, value text)")
-                owner.execute(
-                    "INSERT INTO res_users_log VALUES (2, (now() AT TIME ZONE 'UTC') - interval '2 days')"
-                )
-                owner.commit()
-                driver = ModuleType("psycopg2")
-
-                def connect(**kwargs: Any) -> Any:
-                    connection = psycopg.connect(conninfo, options=kwargs["options"])
-                    # Exercise PostgreSQL's actual enforcement, not a copied
-                    # assertion about connection-option or SQL wording.
-                    with self.assertRaises(psycopg.errors.ReadOnlySqlTransaction):
-                        connection.execute("INSERT INTO res_users_log VALUES (99, now())")
-                    connection.rollback()
-                    return connection
-
-                driver.connect = connect  # type: ignore[attr-defined]
-                config = MagicMock()
-                config.read.return_value = [ODOO_WEB_CONFIG_PATH]
-                config.__getitem__.return_value = {
-                    "db_name": database,
-                    "db_host": "database",
-                    "data_dir": directory,
-                    "db_user": "fixture",
-                    "db_password": "fixture",
-                }
-                process = SimpleNamespace(
-                    read_bytes=lambda: b"\0".join(supported_odoo_argv(str(database))) + b"\0"
-                )
-                env = {
-                    "PLATFORM_INSTANCE": "testing",
-                    "ODOO_DB_NAME": database,
-                    "ODOO_DB_USER": "fixture",
-                    "ODOO_DB_PASSWORD": "fixture",
-                }
-                namespace: dict[str, Any] = {"__name__": "fixture"}
-                with (
-                    patch.dict("sys.modules", {"psycopg2": driver}),
-                    patch.dict(os.environ, env, clear=True),
-                    patch("configparser.ConfigParser", return_value=config),
-                    patch.object(Path, "glob", return_value=[process]),
-                ):
-                    exec(ODOO_TESTING_USAGE_CONTAINER_PROGRAM, namespace)
-                    self.assertFalse(namespace["probe"]()["recent_signins"])
-                    owner.execute("INSERT INTO res_users_log VALUES (2, now() AT TIME ZONE 'UTC')")
-                    owner.commit()
-                    self.assertTrue(namespace["probe"]()["recent_signins"])
-                self.assertEqual(
-                    owner.execute("SELECT count(*) FROM res_users_log").fetchone(), (2,)
-                )
-
-
 def _create_postgres_database(root_database_url: str, *, template: str = "") -> str:
     database_name = f"launchplane_test_{uuid4().hex}"
     template_clause = f' TEMPLATE "{template}"' if template else ""
@@ -1878,7 +1763,6 @@ class RealPostgresWalkthroughRecoveryTests(unittest.TestCase):
 
         from control_plane.contracts.odoo_walkthrough import (
             WALKTHROUGH_ACTIVE_STATE,
-            WALKTHROUGH_CLOSED_STATE,
             WALKTHROUGH_LOCK_PREFIX,
             WALKTHROUGH_LOGIN_PREFIX,
             WALKTHROUGH_MARKER_PREFIX,
@@ -1969,56 +1853,8 @@ class RealPostgresWalkthroughRecoveryTests(unittest.TestCase):
                 self.assertEqual(probe(), TestingRead.DISPATCH_UNSETTLED)
                 owner.commit()
                 self.assertEqual(probe(), TestingRead.CLEAR)
-                spec["mode"] = "usage"
+                spec["mode"] = "task_account"
                 self.assertEqual(probe(), TestingRead.CLEAR)
-                owner.execute(
-                    "INSERT INTO res_users_log VALUES (%s,now() AT TIME ZONE 'UTC')", (17,)
-                )
-                owner.commit()
-                self.assertEqual(probe(), TestingRead.CLEAR)
-                # A completed task's history does not masquerade as staff use
-                # when a new task is admitted on this same isolated copy.
-                owner.execute("UPDATE res_users SET active=false WHERE id=17")
-                owner.execute(
-                    "UPDATE ir_config_parameter SET value=%s WHERE key=%s",
-                    (
-                        json.dumps(
-                            {
-                                "binding": spec["binding"],
-                                "copy_binding": spec["copy_binding"],
-                                "account_id": 17,
-                                "state": WALKTHROUGH_CLOSED_STATE,
-                            }
-                        ),
-                        WALKTHROUGH_MARKER_PREFIX + spec["task_id"],
-                    ),
-                )
-                owner.commit()
-                spec.update(mode="lane_usage", task_id="2" * 32)
-                self.assertEqual(probe(), TestingRead.CLEAR)
-                owner.execute(
-                    "UPDATE ir_config_parameter SET value=%s WHERE key=%s",
-                    (
-                        json.dumps(
-                            {
-                                "copy_binding": "a-different-copy",
-                                "account_id": 17,
-                                "state": WALKTHROUGH_CLOSED_STATE,
-                            }
-                        ),
-                        WALKTHROUGH_MARKER_PREFIX + "1" * 32,
-                    ),
-                )
-                owner.commit()
-                self.assertEqual(probe(), TestingRead.PROTECTED_SIGNIN)
-
-                owner.execute("DELETE FROM res_users_log")
-                owner.execute(
-                    "INSERT INTO res_users_log VALUES (%s,now() AT TIME ZONE 'UTC')", (23,)
-                )
-                owner.commit()
-                self.assertEqual(probe(), TestingRead.PROTECTED_SIGNIN)
-
                 spec["mode"] = "isolation"
                 self.assertEqual(probe(), TestingRead.CLEAR)
                 key = next(iter(CONNECTION_ISOLATION_PARAMETERS))
@@ -11207,8 +11043,6 @@ class RealPostgresTestingReplacementRecoveryTests(unittest.TestCase):
         with _head_postgres_database() as url:
             fixture = TestingReplacementResourceFixture(self, database_url=url)
             if initial_generation:
-                from control_plane.odoo_testing_usage import OdooTestingUsage
-
                 fixture.operation = fixture.operation.model_copy(
                     update={
                         "status": "pass",
@@ -11235,12 +11069,6 @@ class RealPostgresTestingReplacementRecoveryTests(unittest.TestCase):
                     return await original_post(initial_generation=True, operation_id="", **changes)
 
                 self.enterContext(patch.object(fixture, "post", side_effect=initial_post))
-                self.enterContext(
-                    patch(
-                        "control_plane.testing_initial_generation.read_odoo_testing_usage",
-                        return_value=OdooTestingUsage("unused", False, False, "complete"),
-                    )
-                )
             retained_record = fixture.store.read_dokploy_target_record(
                 context_name=fixture.context, instance_name="testing"
             )
@@ -11744,7 +11572,6 @@ class RealPostgresTestingReplacementRecoveryTests(unittest.TestCase):
     def test_down_lane_usage_and_locked_successor_on_postgres(self) -> None:
         from tests.test_down_lane_collection import DownLaneCollectionTests
         from tests.test_lane_usage import LaneUsageTests
-        from tests.test_odoo_testing_drill import TestingDrillTests
 
         for scenario in (
             "test_unknown_occupancy_does_not_require_downtime_or_a_non_use_declaration",
@@ -11760,34 +11587,11 @@ class RealPostgresTestingReplacementRecoveryTests(unittest.TestCase):
                     getattr(fixture, scenario)()
                 finally:
                     fixture.doCleanups()
-        for usage in ("unknown", "in_use"):
-            with self.subTest(usage=usage), _head_postgres_database() as url:
-                drill = TestingDrillTests()
-                try:
-                    drill.seed(
-                        make_url(url)
-                        .update_query_dict({"options": "-c statement_timeout=1000"})
-                        .render_as_string(hide_password=False)
-                    )
-                    database_errors: list[str] = []
-                    event.listen(
-                        drill.store._engine,
-                        "handle_error",
-                        lambda error: database_errors.append(
-                            type(error.original_exception).__name__
-                        ),
-                    )
-                    drill.assert_down_lane_drill_admitted(usage)
-                    self.assertFalse(database_errors, database_errors)
-                finally:
-                    drill.doCleanups()
         for scenario in (
             "test_collect_produces_real_resource_facts_then_admits_down_runtime_repair",
-            "test_expired_positive_usage_is_retained_but_does_not_block_fresh_down_repair",
             "test_needed_copy_protects_and_failed_inspection_remains_unknown",
             "test_resource_denial_and_binding_drift_do_not_publish",
             "test_recorded_shared_resources_survive_passing_inspection",
-            "test_positive_usage_reads_are_distinct_but_retained_history_stays_stable",
         ):
             with self.subTest(scenario=scenario), _head_postgres_database() as url:
                 collected = DownLaneCollectionTests(scenario)
@@ -12019,25 +11823,17 @@ class RealPostgresTestingVerificationHttpTests(
 class RealPostgresInitialTestingGenerationTests(unittest.TestCase):
     def scenario(self) -> Any:
         from tests.test_testing_initial_generation import InitialTestingBootstrapScenario
-        from control_plane.odoo_testing_usage import OdooTestingUsage
 
         scenario = InitialTestingBootstrapScenario()
         scenario.seed(self.enterContext(_head_postgres_database()), initial_generation=True)
         self.addCleanup(scenario.doCleanups)
-        scenario.enterContext(
-            patch(
-                "control_plane.testing_initial_generation.read_odoo_testing_usage",
-                return_value=OdooTestingUsage("unused", False, False, "complete"),
-            )
-        )
         return scenario
 
     def test_clean_refusal_never_fences_and_no_effect_drift_can_release(self) -> None:
         from tests import test_testing_replacement_resources as resource_tests
-        from control_plane.odoo_testing_usage import OdooTestingUsage
         from control_plane.testing_replacement_resources import TestingReplacementResourceAdapter
 
-        for failure in ("use", "drift", "unknown-placement", "dispatched"):
+        for failure in ("drift", "unknown-placement", "dispatched"):
             with self.subTest(failure=failure), _head_postgres_database() as url:
                 fixture = resource_tests.TestingReplacementResourceFixture(self, database_url=url)
                 successful = fixture.operation.model_copy(
@@ -12091,153 +11887,142 @@ class RealPostgresInitialTestingGenerationTests(unittest.TestCase):
                             initial_generation=True, operation_id="", **changes
                         )
 
-                    with patch(
-                        "control_plane.testing_initial_generation.read_odoo_testing_usage",
-                        return_value=OdooTestingUsage("unused", False, False, "complete"),
-                    ) as usage:
-                        planned = await post()
-                        self.assertEqual(planned.status_code, 202, planned.text)
-                        result = planned.json()["result"]
+                    planned = await post()
+                    self.assertEqual(planned.status_code, 202, planned.text)
+                    result = planned.json()["result"]
 
-                        def hold_and_restore_original() -> None:
-                            from control_plane.contracts.dokploy_target_record import (
-                                DokployTargetStaffTestingHold,
-                            )
-
-                            target = fixture.store.read_dokploy_target_record(
-                                context_name=fixture.context, instance_name="testing"
-                            )
-                            held = target.model_copy(
-                                update={
-                                    "policies": target.policies.model_copy(
-                                        update={
-                                            "staff_testing_hold": DokployTargetStaffTestingHold(
-                                                reason="staff using original testing"
-                                            )
-                                        }
-                                    )
-                                }
-                            )
-                            fixture.store.write_dokploy_target_record(held)
-                            fixture.store.write_dokploy_target_record(target)
-
-                        hold_and_restore_original()
-
-                        def pre_effect(adapter: Any, namespace: str) -> tuple[str, str, str]:
-                            target = fixture.store.read_dokploy_target_record(
-                                context_name=fixture.context, instance_name="testing"
-                            )
-                            fixture.store.write_dokploy_target_record(
-                                target.model_copy(update={"env": {"SETTING": "changed"}})
-                            )
-                            if failure == "dispatched":
-                                raise ValueError("placement has unknown work")
-                            raise OSError("fixture failure before dispatch")
-
-                        if failure == "use":
-                            usage.return_value = OdooTestingUsage("in_use", True, True, "complete")
-                        original_apply = TestingReplacementResourceAdapter.apply
-
-                        def apply_with_checkpoint(adapter: Any, key: str, lease: Any) -> Any:
-                            if failure == "dispatched":
-                                lease.checkpoint_effect("fixture-dispatch")
-                            return original_apply(adapter, key, lease)
-
-                        with (
-                            patch.object(
-                                TestingReplacementResourceAdapter,
-                                "created_placement",
-                                new=pre_effect,
-                            ),
-                            patch.object(
-                                TestingReplacementResourceAdapter,
-                                "apply",
-                                new=apply_with_checkpoint,
-                            ),
-                        ):
-                            refused = await post(
-                                mode="apply", reviewed_plan_sha256=result["plan_sha256"]
-                            )
-                        self.assertEqual(refused.status_code, 409, refused.text)
-                        allocation = fixture.store.read_disposable_resource_preparation(
-                            result["operation_id"]
+                    def hold_and_restore_original() -> None:
+                        from control_plane.contracts.dokploy_target_record import (
+                            DokployTargetStaffTestingHold,
                         )
-                        assert allocation is not None
-                        self.assertEqual(
-                            bool(allocation.initial_apply_started_at), failure != "use"
+
+                        target = fixture.store.read_dokploy_target_record(
+                            context_name=fixture.context, instance_name="testing"
                         )
-                        if failure == "use":
-                            with fixture.store.odoo_synchronous_lane_reservation(
-                                product=fixture.profile.product,
-                                context=fixture.context,
-                                instance="testing",
-                            ) as owner:
-                                self.assertIsNone(owner)
-                            return
-                        with patch.object(
+                        held = target.model_copy(
+                            update={
+                                "policies": target.policies.model_copy(
+                                    update={
+                                        "staff_testing_hold": DokployTargetStaffTestingHold(
+                                            reason="staff using original testing"
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                        fixture.store.write_dokploy_target_record(held)
+                        fixture.store.write_dokploy_target_record(target)
+
+                    hold_and_restore_original()
+
+                    def pre_effect(adapter: Any, namespace: str) -> tuple[str, str, str]:
+                        target = fixture.store.read_dokploy_target_record(
+                            context_name=fixture.context, instance_name="testing"
+                        )
+                        fixture.store.write_dokploy_target_record(
+                            target.model_copy(update={"env": {"SETTING": "changed"}})
+                        )
+                        if failure == "dispatched":
+                            raise ValueError("placement has unknown work")
+                        raise OSError("fixture failure before dispatch")
+
+                    original_apply = TestingReplacementResourceAdapter.apply
+
+                    def apply_with_checkpoint(adapter: Any, key: str, lease: Any) -> Any:
+                        if failure == "dispatched":
+                            lease.checkpoint_effect("fixture-dispatch")
+                        return original_apply(adapter, key, lease)
+
+                    with (
+                        patch.object(
                             TestingReplacementResourceAdapter,
                             "created_placement",
-                            return_value=("partial-project", "", "")
-                            if failure == "unknown-placement"
-                            else ("", "", ""),
-                        ):
-                            released = await post(
-                                mode="release", reviewed_plan_sha256=result["plan_sha256"]
-                            )
-                            if failure in {"unknown-placement", "dispatched"}:
-                                self.assertEqual(released.status_code, 409, released.text)
-                                return
-                            self.assertEqual(released.status_code, 202, released.text)
-                            replay = await post(
-                                mode="release", reviewed_plan_sha256=result["plan_sha256"]
-                            )
-                            self.assertEqual(replay.json()["result"], released.json()["result"])
-                        # Releasing only the lane fence leaves the generic provider
-                        # target reservation busy for every future resource key.
-                        with fixture.store._session_factory() as session:
-                            from control_plane.storage.postgres import LaunchplaneIdempotencyRow
-
-                            original = session.scalar(
-                                select(LaunchplaneIdempotencyRow).where(
-                                    LaunchplaneIdempotencyRow.idempotency_key
-                                    == fixture.idempotency_key
-                                )
-                            )
-                            assert original is not None
-                            from control_plane.contracts.idempotency_record import (
-                                LaunchplaneIdempotencyRecord,
-                            )
-
-                            original_record = LaunchplaneIdempotencyRecord.model_validate(
-                                original.payload
-                            )
-                            self.assertTrue(
-                                original.payload["response_payload"]["result"]["released"]
-                            )
-                        hold_and_restore_original()
-                        next_reservation = fixture.store.reserve_mutation(
-                            scope=original_record.scope,
-                            route_path=original_record.route_path,
-                            idempotency_key="new-reviewed-initial-key",
-                            request_fingerprint="fixture-new-intent",
-                            lease_owner="fixture-next",
-                            reconciliation_key="fixture-next-reconciliation",
-                            provider_target_key=original_record.provider_target_key,
+                            new=pre_effect,
+                        ),
+                        patch.object(
+                            TestingReplacementResourceAdapter,
+                            "apply",
+                            new=apply_with_checkpoint,
+                        ),
+                    ):
+                        refused = await post(
+                            mode="apply", reviewed_plan_sha256=result["plan_sha256"]
                         )
-                        self.assertEqual(next_reservation.status, "acquired")
-                        self.assertEqual((await post()).status_code, 409)
+                    self.assertEqual(refused.status_code, 409, refused.text)
+                    allocation = fixture.store.read_disposable_resource_preparation(
+                        result["operation_id"]
+                    )
+                    assert allocation is not None
+                    self.assertEqual(bool(allocation.initial_apply_started_at), failure != "use")
+                    if failure == "hold":
                         with fixture.store.odoo_synchronous_lane_reservation(
                             product=fixture.profile.product,
                             context=fixture.context,
                             instance="testing",
                         ) as owner:
                             self.assertIsNone(owner)
-                        self.assertEqual(
-                            fixture.store.read_odoo_stable_target_replacement_operation_record(
-                                successful.operation_id
-                            ),
-                            successful,
+                        return
+                    with patch.object(
+                        TestingReplacementResourceAdapter,
+                        "created_placement",
+                        return_value=("partial-project", "", "")
+                        if failure == "unknown-placement"
+                        else ("", "", ""),
+                    ):
+                        released = await post(
+                            mode="release", reviewed_plan_sha256=result["plan_sha256"]
                         )
+                        if failure in {"unknown-placement", "dispatched"}:
+                            self.assertEqual(released.status_code, 409, released.text)
+                            return
+                        self.assertEqual(released.status_code, 202, released.text)
+                        replay = await post(
+                            mode="release", reviewed_plan_sha256=result["plan_sha256"]
+                        )
+                        self.assertEqual(replay.json()["result"], released.json()["result"])
+                    # Releasing only the lane fence leaves the generic provider
+                    # target reservation busy for every future resource key.
+                    with fixture.store._session_factory() as session:
+                        from control_plane.storage.postgres import LaunchplaneIdempotencyRow
+
+                        original = session.scalar(
+                            select(LaunchplaneIdempotencyRow).where(
+                                LaunchplaneIdempotencyRow.idempotency_key == fixture.idempotency_key
+                            )
+                        )
+                        assert original is not None
+                        from control_plane.contracts.idempotency_record import (
+                            LaunchplaneIdempotencyRecord,
+                        )
+
+                        original_record = LaunchplaneIdempotencyRecord.model_validate(
+                            original.payload
+                        )
+                        self.assertTrue(original.payload["response_payload"]["result"]["released"])
+                    hold_and_restore_original()
+                    next_reservation = fixture.store.reserve_mutation(
+                        scope=original_record.scope,
+                        route_path=original_record.route_path,
+                        idempotency_key="new-reviewed-initial-key",
+                        request_fingerprint="fixture-new-intent",
+                        lease_owner="fixture-next",
+                        reconciliation_key="fixture-next-reconciliation",
+                        provider_target_key=original_record.provider_target_key,
+                    )
+                    self.assertEqual(next_reservation.status, "acquired")
+                    self.assertEqual((await post()).status_code, 409)
+                    with fixture.store.odoo_synchronous_lane_reservation(
+                        product=fixture.profile.product,
+                        context=fixture.context,
+                        instance="testing",
+                    ) as owner:
+                        self.assertIsNone(owner)
+                    self.assertEqual(
+                        fixture.store.read_odoo_stable_target_replacement_operation_record(
+                            successful.operation_id
+                        ),
+                        successful,
+                    )
 
                 asyncio.run(scenario())
 
@@ -14184,14 +13969,6 @@ class RealPostgresOdooTestingDrillTests(unittest.TestCase):
         self.addCleanup(self.scenario.doCleanups)
         self.scenario.seed(self.enterContext(_head_postgres_database()))
 
-    def test_unknown_use_admission_and_generation_bound_checkpoint_on_postgres(self) -> None:
-        from tests.test_odoo_testing_drill import TestingDrillTests
-
-        fixture = TestingDrillTests()
-        self.addCleanup(fixture.doCleanups)
-        fixture.seed(self.enterContext(_head_postgres_database()))
-        fixture.test_unknown_usage_queues_without_downtime_and_stays_unknown_at_activation()
-
     def test_denial_receipt_prevents_unchanged_retry_on_postgres(self) -> None:
         from tests.test_odoo_testing_drill import TestingDrillTests
 
@@ -14199,108 +13976,6 @@ class RealPostgresOdooTestingDrillTests(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.seed(self.enterContext(_head_postgres_database()))
         fixture.test_scheduler_records_denial_without_retrying_unchanged_admission()
-
-    def test_drill_login_history_query_on_real_postgres(self) -> None:
-        from datetime import timedelta
-        import re
-        import subprocess
-        from psycopg import sql
-        from tests.test_odoo_testing_restore import FreshTestingHostProgramTests
-
-        host = FreshTestingHostProgramTests()
-        host.setUp()
-        self.addCleanup(host.doCleanups)
-        now = datetime.now(timezone.utc)
-        since = now - timedelta(days=1)
-        host.spec.update(inspection_only=True, usage_only=True, usage_since=since.isoformat())
-        host.existing_database = True
-        engine = self.scenario.store._engine
-        with engine.begin() as connection:
-            connection.exec_driver_sql(
-                "CREATE TABLE res_users_log (id serial PRIMARY KEY, create_uid integer, create_date timestamp)"
-            )
-            connection.execute(
-                text("INSERT INTO res_users_log (create_uid, create_date) VALUES (44, :moment)"),
-                {"moment": (since - timedelta(seconds=1)).replace(tzinfo=None)},
-            )
-        command = host.command
-
-        def database_read(arguments: list[str], **kwargs: Any) -> Any:
-            query = kwargs.get("input") or b""
-            if b"ir_config_parameter" in query:
-                result = host.spec["copy_binding_sha256"].encode()
-            elif b"res_users_log" in query:
-                try:
-                    with engine.connect().execution_options(
-                        isolation_level="AUTOCOMMIT"
-                    ) as connection:
-                        raw = connection.connection.driver_connection
-                        assert raw is not None
-                        # Emulate psql's quoted-variable binding, independent of
-                        # the query's chosen cutoff variable name.
-                        program = re.sub(
-                            r":'[a-zA-Z_][a-zA-Z0-9_]*'",
-                            lambda match: sql.Literal(arguments[-1]).as_string(raw),
-                            query.decode(),
-                        )
-                        with raw.cursor() as cursor:
-                            cursor.execute(program)
-                            values = []
-                            while True:
-                                if cursor.description:
-                                    values.extend(cursor.fetchall())
-                                if not cursor.nextset():
-                                    break
-                        result = (
-                            b"t"
-                            if values == [(True,)]
-                            else b"f"
-                            if values == [(False,)]
-                            else b"invalid"
-                        )
-                except Exception:
-                    return subprocess.CompletedProcess(
-                        arguments, 1, stdout=b"", stderr=b"unavailable"
-                    )
-            else:
-                return command(arguments, **kwargs)
-            return subprocess.CompletedProcess(arguments, 0, stdout=result, stderr=b"")
-
-        with patch.object(host, "command", side_effect=database_read):
-            status, output = host.run_program()
-            self.assertEqual(status, 0, output)
-            self.assertEqual(
-                json.loads(output.strip().removeprefix("fixture:"))["recent_signins"], False
-            )
-            for account in (1, 44):
-                with self.subTest(account=account):
-                    with engine.begin() as connection:
-                        connection.execute(
-                            text(
-                                "INSERT INTO res_users_log (create_uid, create_date) VALUES (:account, :moment)"
-                            ),
-                            {"account": account, "moment": since.replace(tzinfo=None)},
-                        )
-                    status, output = host.run_program()
-                    self.assertEqual(status, 0, output)
-                    self.assertEqual(
-                        json.loads(output.strip().removeprefix("fixture:"))["recent_signins"], True
-                    )
-                    with engine.begin() as connection:
-                        connection.execute(
-                            text(
-                                "DELETE FROM res_users_log WHERE create_uid = :account AND create_date >= :moment"
-                            ),
-                            {"account": account, "moment": since.replace(tzinfo=None)},
-                        )
-            with engine.begin() as connection:
-                connection.exec_driver_sql("DROP TABLE res_users_log")
-            status, output = host.run_program()
-            self.assertEqual(status, 0, output)
-            self.assertEqual(
-                json.loads(output.strip().removeprefix("fixture:")),
-                {"type": "complete", "resources_qualified": True},
-            )
 
     def test_replicas_admit_one_fresh_database_and_restore(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
@@ -14327,54 +14002,6 @@ class RealPostgresOdooTestingDrillTests(unittest.TestCase):
         )
         self.assertEqual(
             tuple(item.operation_id for item in operations), (scenario.evidence().operation_id,)
-        )
-
-    def test_alias_insert_during_login_read_completes_and_invalidates_admission(self) -> None:
-        from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
-
-        scenario = self.scenario
-        second = PostgresRecordStore(database_url=scenario.store.database_url)
-        self.addCleanup(second.close)
-        entered = threading.Event()
-        release = threading.Event()
-
-        def collect(*args: Any, **kwargs: Any) -> bool:
-            entered.set()
-            if not release.wait(10):
-                raise TimeoutError("Fixture collector was not released")
-            return False
-
-        scenario.signins.side_effect = collect
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            admission = pool.submit(
-                scenario.store.enqueue_odoo_testing_drill,
-                scenario.profile.product,
-                scenario.context,
-                "fixture-login-race",
-                scenario.now,
-            )
-            self.assertTrue(entered.wait(5))
-            writer = pool.submit(
-                second.write_dokploy_target_id_record,
-                DokployTargetIdRecord(
-                    context="foreign-context",
-                    instance="testing",
-                    target_id=scenario.gen.target_id,
-                    updated_at=scenario.profile.updated_at,
-                ),
-            )
-            try:
-                writer.result(timeout=5)
-            finally:
-                release.set()
-            admission.result(timeout=10)
-        self.assertEqual(scenario.evidence().status, "fail")
-        self.assertFalse(scenario.evidence().operation_id)
-        self.assertEqual(
-            scenario.store.read_fresh_odoo_testing_generation(
-                scenario.profile.product, scenario.context
-            ),
-            scenario.gen,
         )
 
     def test_lost_admission_transaction_preserves_old_copy_and_runtime(self) -> None:
@@ -16077,24 +15704,10 @@ class RealPostgresNativeTestingWorkerTests(unittest.TestCase):
             "test_hold_after_interrupted_cutover_still_allows_original_inverse_on_resume"
         )
 
-    def test_historical_use_completes_with_new_health_and_monitor_identity(self) -> None:
-        from tests.test_testing_rebuild_worker import NativeHistoricalUseTests
-
-        for name in unittest.defaultTestLoader.getTestCaseNames(NativeHistoricalUseTests):
-            with self.subTest(scenario=name), _head_postgres_database() as url:
-                fixture = NativeHistoricalUseTests(name)
-                fixture.database_url = url
-                result = unittest.TestResult()
-                fixture.run(result)
-                self.assertTrue(result.wasSuccessful(), (result.failures, result.errors))
-
     def test_delayed_route_writer_is_reconciled_before_private_health_failure(self) -> None:
         self.run_worker_case(
             "test_late_route_writer_cannot_be_overridden_while_its_original_outcome_is_unknown"
         )
-
-    def test_down_lane_qualifies_recorded_and_fresh_historical_use(self) -> None:
-        self.run_worker_case("test_verified_down_checkpoint_allows_a_historical_login")
 
     def run_worker_case(self, name: str) -> None:
         from tests import test_testing_rebuild_worker as worker_tests

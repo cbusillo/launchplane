@@ -3,6 +3,7 @@ from contextlib import ExitStack
 
 from pydantic import ValidationError
 
+from control_plane.testing_lane_hold import TESTING_HOLD_REFUSAL
 from control_plane.disposable_lanes import recorded_lane_protection
 from control_plane.contracts.public_hosts import normalize_public_hosts, retained_hostname_identity
 from control_plane.contracts.disposable_lane import DisposableLaneSafety
@@ -75,13 +76,10 @@ def require_first_testing_target_unprotected(
     except FileNotFoundError:
         target = None
     protection = recorded_lane_protection(target, evidence)
-    if (
-        evidence is not None
-        and evidence.current_usage() == "in_use"
-        or protection.only_copy
-        or protection.resources_protected
-    ):
-        raise ValueError("Recorded use, data custody or resource sharing protects this lane.")
+    if target is not None and target.policies.staff_testing_hold is not None:
+        raise ValueError(TESTING_HOLD_REFUSAL)
+    if protection.only_copy or protection.resources_protected:
+        raise ValueError("Recorded data custody or resource sharing protects this lane.")
     return evidence
 
 

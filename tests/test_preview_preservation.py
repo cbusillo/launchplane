@@ -1102,55 +1102,6 @@ class PreviewPreservationAuthorityTests(unittest.TestCase):
     def test_recorded_receipt_survives_its_destroyed_lifecycle_publication(self) -> None:
         self.assert_retirement_receipt_survives_destroy(recorded=True)
 
-    def test_continuation_use_refusal_precedes_native_capture(self) -> None:
-        from control_plane.odoo_testing_usage import OdooTestingUsage
-        from control_plane.preview_preservation import run_preview_preservation
-
-        self.record_serving_original()
-        for operation in ("refresh", "destroy"):
-            self.issued.operation = operation
-            self.issued.dry_run_plan.operation = operation
-            with (
-                patch(
-                    "control_plane.preview_preservation.read_preview_preservation_source",
-                    return_value={"provider_binding_sha256": "fixture"},
-                ),
-                patch(
-                    "control_plane.dokploy.source.read_dokploy_config",
-                    return_value=("https://fixture.invalid", "fixture"),
-                ),
-                patch(
-                    "control_plane.clean_testing_snapshot.snapshot_storage_budget",
-                    return_value=OdooTestingDrillStorageBudget(
-                        database_bytes=1024,
-                        filestore_bytes=1024,
-                        staging_bytes=1024,
-                        reserve_bytes=1024,
-                    ),
-                ),
-                patch(
-                    "control_plane.odoo_preview_qualification.read_odoo_testing_usage",
-                    return_value=OdooTestingUsage(usage="in_use", resources_qualified=True),
-                ) as qualification,
-                patch("control_plane.dokploy.native_copy_stream._read_remote") as remote,
-            ):
-                with self.assertRaises(ValueError):
-                    run_preview_preservation(
-                        store=self.store,
-                        profile=self.profile,
-                        issued_plan=self.issued,
-                        original_reservation_id=self.original.record_id,
-                        operation_record_id="fixture-new-operation",
-                        control_plane_root=self.root,
-                        mode="preserve",
-                        timeout_seconds=30,
-                        check=lambda: None,
-                        effect_checkpoint=lambda phase: None,
-                        mutation_guard=nullcontext,
-                    )
-            qualification.assert_called_once()
-            remote.assert_not_called()
-
     def test_plan_capacity_supports_preservation_without_snapshot_or_lane_changes(self) -> None:
         from control_plane.preview_preservation import run_preview_preservation
         from control_plane.workflows.odoo_preview_runtime import OdooPreviewApplyInputsRequest
@@ -1932,7 +1883,6 @@ class PreviewPreservationAuthorityTests(unittest.TestCase):
         self.original_with_binding(None)
         self.complete_original()
         for facts in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):

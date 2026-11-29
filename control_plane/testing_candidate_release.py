@@ -33,7 +33,7 @@ from control_plane.contracts.testing_candidate_release import (
 from control_plane.dokploy import api, native_copy_stream, source
 from control_plane.dokploy_target_setup_http import fetch_dokploy_compose_domains_for_target_setup
 from control_plane.odoo_testing_resources import OdooTestingResources
-from control_plane.odoo_testing_usage import read_odoo_testing_usage
+from control_plane.testing_lane_hold import TESTING_HOLD_REFUSAL
 from control_plane.provider_operations import (
     DurableProviderOperationResult,
     ProviderMutationOutcome,
@@ -257,32 +257,13 @@ def candidate_routed(root: Path, store: PostgresRecordStore, compose_id: str) ->
 
 
 def require_lane_releasable(
-    root: Path, store: PostgresRecordStore, operation: OdooStableTargetReplacementOperationRecord
-) -> str:
+    store: PostgresRecordStore, operation: OdooStableTargetReplacementOperationRecord
+) -> None:
     target = store.read_dokploy_target_record(
         context_name=operation.context, instance_name="testing"
     )
-    target_id = store.read_dokploy_target_id_record(
-        context_name=operation.context, instance_name="testing"
-    )
-    usage = read_odoo_testing_usage(
-        target=target,
-        target_id=target_id,
-        control_plane_root=root,
-        database_url=store.database_url,
-        record_store=store,
-        product=operation.product,
-    )
-    if usage.recent_signins:
-        raise TestingCandidateReleaseRefused(
-            "testing_in_use", "This testing lane has a sign-in within the recent-use window."
-        )
-    if usage.recent_signins is None:
-        logging.getLogger(__name__).warning(
-            "Testing candidate release: recent sign-in read unavailable (%s)", usage.reason_code
-        )
-
-    return usage.reason_code if usage.recent_signins is None else ""
+    if target.policies.staff_testing_hold is not None:
+        raise TestingCandidateReleaseRefused("testing_staff_hold", TESTING_HOLD_REFUSAL)
 
 
 def host_release(
@@ -459,7 +440,7 @@ class TestingCandidateReleaseAdapter:
         )
         require_failed_testing_operation(operation, self.release.plan.product)
         require_candidate_unselected(self.root, self.store, allocation)
-        require_lane_releasable(self.root, self.store, operation)
+        require_lane_releasable(self.store, operation)
 
     def _adapter(self) -> NativeTestingSweepAdapter:
         assert self.release.request is not None and self.release.retention is not None

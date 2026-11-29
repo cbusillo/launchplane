@@ -49,10 +49,9 @@ from control_plane.dokploy.odoo_walkthrough import (
     TestingRead,
     read_testing_connection_isolation,
     read_testing_account_presence,
-    read_testing_task_usage,
+    read_testing_task_account,
     testing_account_command,
     testing_account_dispatch_finished,
-    testing_task_unused,
 )
 from control_plane.dokploy import source
 from control_plane.odoo_runtime_reads import (
@@ -65,8 +64,8 @@ from control_plane.odoo_runtime_reads import (
 )
 from control_plane.odoo_testing_drill import DrillEvidenceUnavailable, require_drill_use_unprotected
 from control_plane.odoo_testing_drill_usage import (
-    read_drill_recent_signins,
-    DrillUsageUnreadable,
+    inspect_drill_testing_copy,
+    DrillCopyInspectionUnreadable,
     testing_drill_environment,
 )
 from control_plane.odoo_testing_restore import generation_binding, read_current_testing_generation
@@ -164,7 +163,6 @@ class WalkthroughPrerequisite(StrEnum):
     RUNNER_CHANGED = "testing_task_runner_changed"
     COPY_WITNESS_CHANGED = "testing_task_copy_witness_changed"
     ISOLATION_REFUSED = "testing_task_isolation_refused"
-    PROTECTED_SIGNIN = "testing_task_protected_signin_observed"
     ACCOUNT_CHANGED = "testing_task_account_changed"
     CREDENTIAL = "testing_task_credential_custody_unavailable"
 
@@ -192,7 +190,6 @@ _OBSERVED_READ_REFUSALS = {
     TestingRead.RUNNER_CHANGED: WalkthroughPrerequisite.RUNNER_CHANGED,
     TestingRead.COPY_CHANGED: WalkthroughPrerequisite.COPY_WITNESS_CHANGED,
     TestingRead.ISOLATION_REFUSED: WalkthroughPrerequisite.ISOLATION_REFUSED,
-    TestingRead.PROTECTED_SIGNIN: WalkthroughPrerequisite.PROTECTED_SIGNIN,
     TestingRead.TASK_ACCOUNT_CHANGED: WalkthroughPrerequisite.ACCOUNT_CHANGED,
 }
 
@@ -226,7 +223,6 @@ class WalkthroughPlan:
     binding: str
     database: str
     copy_binding: str
-    usage_since: str
     secret_name: str
     connection: OdooRuntimeConnection = field(repr=False)
     copy_witness: str | None = None
@@ -365,7 +361,6 @@ def _plan_preview_walkthrough(
         account_binding,
         database,
         copy_binding,
-        "",
         secret_name,
         connection,
     )
@@ -437,7 +432,7 @@ def _walkthrough_preflight(
             checks.append(
                 WalkthroughCheck(code, code, "unknown" if error.status_code >= 500 else "blocked")
             )
-        except DrillUsageUnreadable:
+        except DrillCopyInspectionUnreadable:
             checks.append(WalkthroughCheck(code, ReadbackPredicate.USAGE, "unknown"))
         except DrillEvidenceUnavailable:
             checks.append(WalkthroughCheck(code, code, "unknown"))
@@ -457,7 +452,6 @@ def _walkthrough_preflight(
     receiver_generation: dict[str, object] = {}
     copy_binding = ""
     copy_witness = None
-    usage_since = ""
     target_id = ""
     connection = None
     parsed = None
@@ -496,7 +490,6 @@ def _walkthrough_preflight(
                     )
                 target_id = generation.target_id
                 copy_binding = generation_binding(generation)
-                usage_since = generation.prepared_at
                 receiver_generation = generation.model_dump(mode="json")
             elif publication is not None:
                 candidate = publication.plan.candidate
@@ -510,7 +503,6 @@ def _walkthrough_preflight(
                 target_id = candidate.compose_id
                 copy_binding = application.prepared.source_witness
                 copy_witness = ""
-                usage_since = candidate.created_at.isoformat()
                 receiver_generation = testing_receiver_generation(candidate, None)
             else:
                 raise WalkthroughPrerequisiteError(WalkthroughPrerequisite.GENERATION_MISSING)
@@ -523,14 +515,14 @@ def _walkthrough_preflight(
     with checkpoint(WalkthroughPrerequisite.USE, ()) as run:
         if run:
             if operation != "cleanup":
-                require_drill_use_unprotected(store, product, context, allow_down_repair=False)
+                require_drill_use_unprotected(store, product, context)
     if operation != "cleanup" and not (publication is not None and generation is None):
         with checkpoint(
             WalkthroughPrerequisite.PHYSICAL_COPY, (WalkthroughPrerequisite.GENERATION,)
         ) as run:
             if run:
                 assert generation is not None
-                read_drill_recent_signins(store, generation, time.time())
+                inspect_drill_testing_copy(store, generation)
     with checkpoint(
         WalkthroughPrerequisite.RUNTIME,
         (WalkthroughPrerequisite.IDENTITY, WalkthroughPrerequisite.GENERATION),
@@ -619,7 +611,6 @@ def _walkthrough_preflight(
             "database": database,
             "copy_binding": copy_binding,
             **({"copy_witness": copy_witness} if copy_witness is not None else {}),
-            "usage_since": usage_since,
         }
     with checkpoint(
         WalkthroughPrerequisite.ISOLATION_OR_USAGE,
@@ -632,22 +623,14 @@ def _walkthrough_preflight(
         if run:
             assert connection is not None
             assert selection is not None
-            if operation == "cleanup":
-                read = read_testing_connection_isolation(
+            _require_clear_read(
+                read_testing_connection_isolation(
                     host=connection.host,
                     token=connection.token,
                     server_id=connection.server_id,
                     intent=readback_intent,
                 )
-            else:
-                read = read_testing_task_usage(
-                    host=connection.host,
-                    token=connection.token,
-                    server_id=connection.server_id,
-                    require_task=False,
-                    intent=readback_intent,
-                )
-            _require_clear_read(read)
+            )
     with checkpoint(
         WalkthroughPrerequisite.CREDENTIAL,
         (WalkthroughPrerequisite.GENERATION,),
@@ -693,7 +676,7 @@ def _walkthrough_preflight(
         ]
     )
     return WalkthroughPlan(
-        digest, binding, database, copy_binding, usage_since, secret_name, connection, copy_witness
+        digest, binding, database, copy_binding, secret_name, connection, copy_witness
     )
 
 
@@ -768,7 +751,6 @@ class WalkthroughAdapter:
             ),
             "binding": self.plan.binding,
             "task_id": self.request.task_id,
-            "usage_since": self.plan.usage_since,
             "dispatch_deadline": self.dispatch_deadline,
             "read_only": self.request.read_only,
             "instance": self.request.instance,
@@ -874,7 +856,6 @@ class WalkthroughAdapter:
                     "image": connection.selection.identity.image_reference,
                     "database": self.plan.database,
                     "copy_binding": self.plan.copy_binding,
-                    "usage_since": self.plan.usage_since,
                     "task_id": self.request.task_id,
                     "binding": self.plan.binding,
                     "groups": self.request.groups,
@@ -938,17 +919,16 @@ class WalkthroughAdapter:
                             self.store,
                             self.request.product,
                             self.request.context,
-                            allow_down_repair=False,
                         )
-                    if not testing_task_unused(
-                        host=connection.host,
-                        token=connection.token,
-                        server_id=connection.server_id,
-                        intent=self.original_intent(),
-                    ):
-                        raise ValueError(
-                            "Testing task usage or account identity changed or is unreadable."
+
+                    _require_clear_read(
+                        read_testing_task_account(
+                            host=connection.host,
+                            token=connection.token,
+                            server_id=connection.server_id,
+                            intent=self.original_intent(),
                         )
+                    )
 
                 try:
                     passed, screenshots = run_walkthrough_browser(

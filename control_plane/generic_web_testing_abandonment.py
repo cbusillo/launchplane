@@ -65,12 +65,7 @@ def testing_abandonment_authority(
             return None
         protection = store.read_disposable_lane_safety(profile.product, lane.context, "testing")
         recorded = recorded_lane_protection(target, protection)
-        if (
-            protection is not None
-            and protection.current_usage() == "in_use"
-            or recorded.only_copy
-            or recorded.resources_protected
-        ):
+        if recorded.only_copy or recorded.resources_protected:
             return None
         return {
             "bindings": [item.model_dump(mode="json") for item in bindings],

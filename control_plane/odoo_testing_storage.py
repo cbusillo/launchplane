@@ -231,7 +231,7 @@ def prepare_drill_storage(
             operation, binding, payload, perform, clock=clock, checkpoint=checkpoint
         )
     except DisposableLaneSafetyUnknown as error:
-        require_drill_use_unprotected(store, operation.product, operation.context, now=clock())
+        require_drill_use_unprotected(store, operation.product, operation.context)
         raise DrillPrerequisite("usage_custody_or_isolation_unverified") from error
     if result.get("skip_code"):
         raise DrillSkipped(str(result["skip_code"]))

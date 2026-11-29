@@ -539,7 +539,7 @@ class TestingReplacementResourceAdapter:
         if self.request.initial_generation:
             from control_plane.testing_initial_generation import require_initial_usage
 
-            require_initial_usage(self.root, self.store, self.product, self.request)
+            require_initial_usage(self.store, self.request)
 
     def capture_checkpoint(self, old_check: Callable[[], None]) -> None:
         old_check()

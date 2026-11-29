@@ -54,6 +54,11 @@ STAFF_TESTING_HOLD_CANCELLATION_REASON = (
     "the next reconcile after the hold is lifted deploys the newest verified build."
 )
 
+TESTING_HOLD_REFUSAL = (
+    "Testing has a protected hold. When testing is finished, an administrator can lift it "
+    "in the testing overview or through the reviewed testing-hold lift action."
+)
+
 TestingHoldMode = Literal["dry-run", "apply"]
 TestingHoldRefusalCode = Literal["target_record_missing", "not_testing_lane", "protected_hold"]
 TestingHoldAction = Literal["set", "update", "clear", "unchanged"]

@@ -472,7 +472,7 @@ class TestingRebuildHttpTests(TestingRebuildHttpFixture, unittest.IsolatedAsynci
             error_code="fixture_failure",
             plan_sha256="d" * 64,
             status="held",
-            reason_code="testing_in_use",
+            reason_code="testing_staff_hold",
         )
         run_durable_provider_operation(
             store=self.store,
@@ -493,7 +493,7 @@ class TestingRebuildHttpTests(TestingRebuildHttpFixture, unittest.IsolatedAsynci
             reported.json()["operation"]["candidate_release"],
             {
                 "status": "held",
-                "reasons": ["testing_in_use"],
+                "reasons": ["testing_staff_hold"],
                 "plan_sha256": "d" * 64,
                 "idempotency_key": release.AUTOMATIC_RELEASE_KEY,
             },
@@ -1333,8 +1333,6 @@ class TestingRebuildHttpTests(TestingRebuildHttpFixture, unittest.IsolatedAsynci
                 self.assertEqual(self.fixture.effects, [])
 
     async def test_read_only_preflight_does_not_admit_artifact_or_candidate(self) -> None:
-        from control_plane import testing_rebuild_service as service
-        from control_plane.odoo_testing_usage import OdooTestingUsage
 
         before = self.store.list_odoo_stable_target_replacement_operation_records()
         response = await self.call("GET", path=self.url + "/inputs")
@@ -1345,15 +1343,6 @@ class TestingRebuildHttpTests(TestingRebuildHttpFixture, unittest.IsolatedAsynci
         self.assertEqual(self.store.list_odoo_stable_target_replacement_operation_records(), before)
         with self.assertRaises(FileNotFoundError):
             self.store.read_artifact_manifest(self.manifest.artifact_id)
-        with patch.object(
-            service, "read_odoo_testing_usage", return_value=OdooTestingUsage("in_use")
-        ):
-            refused = await self.call("POST", self.payload)
-        self.assertEqual(refused.status_code, 409, refused.text)
-        self.assertEqual(self.store.list_odoo_stable_target_replacement_operation_records(), before)
-        with self.assertRaises(FileNotFoundError):
-            self.store.read_artifact_manifest(self.manifest.artifact_id)
-        self.assertEqual(self.fixture.effects, [])
 
     async def test_signed_in_staging_preflight_and_submit_keep_the_original_hold(self) -> None:
         from control_plane.service_auth import launchplane_identity_actor
@@ -1655,70 +1644,7 @@ class TestingRebuildHttpTests(TestingRebuildHttpFixture, unittest.IsolatedAsynci
         self.latest.assert_not_called()
         self.assertEqual(self.fixture.effects, [])
 
-    async def test_expired_saved_file_positive_cannot_wedge_a_fresh_non_use_plan(self) -> None:
-        from datetime import UTC, datetime, timedelta
-        from control_plane import testing_rebuild_service as service
-        from control_plane.odoo_testing_usage import OdooTestingUsage
-        from tests.support.disposable_lanes import record_safety
-
-        context = self.fixture.operation.context
-        now = datetime.now(UTC)
-        fresh = OdooTestingUsage("unused", False, False, "complete")
-        for name, valid_until, blocked in (
-            ("expired_observation", now - timedelta(seconds=1), False),
-            ("live_observation", now + timedelta(minutes=5), True),
-        ):
-            with self.subTest(name=name):
-                record_safety(
-                    self.store,
-                    self.product,
-                    context,
-                    "testing",
-                    usage="in_use",
-                    usage_actor="odoo-user:8, odoo-user:9",
-                    usage_valid_until=valid_until,
-                    observed_at=now - timedelta(minutes=5),
-                )
-                with patch.object(service, "read_odoo_testing_usage", return_value=fresh):
-                    inspected = await self.call("GET", path=self.url + "/inputs")
-                self.assertEqual(inspected.status_code, 200, inspected.json())
-                codes = [item["code"] for item in inspected.json()["blockers"]]
-                self.assertEqual("testing_in_use" in codes, blocked, codes)
-
-    async def test_known_use_returns_conditional_plan_but_blocks_submission(self) -> None:
-        from datetime import UTC, datetime, timedelta
-        from control_plane import testing_rebuild_service as service
-        from control_plane.odoo_testing_usage import OdooTestingUsage
-
-        since = datetime.now(UTC) - timedelta(minutes=1)
-        expiry = since + timedelta(minutes=5)
-        with patch.object(
-            service,
-            "read_odoo_testing_usage",
-            return_value=OdooTestingUsage(
-                "in_use", actors=("odoo-user:42",), since=since, valid_until=expiry
-            ),
-        ):
-            inspected = await self.call("GET", path=self.url + "/inputs")
-            submitted = await self.call("POST", self.payload)
-        self.assertEqual(inspected.status_code, 200, inspected.json())
-        plan = inspected.json()
-        self.assertEqual(plan["status"], "pending")
-        self.assertEqual(plan["blockers"][0]["code"], "testing_in_use")
-        for fact in ("odoo-user:42", since.isoformat(), expiry.isoformat()):
-            self.assertIn(fact, plan["blockers"][0]["message"])
-        self.assertTrue(plan["steps"])
-        self.assertEqual(plan["base_url"], self.fixture.intent.profile.lanes[0].base_url)
-        self.assertEqual(submitted.status_code, 409, submitted.json())
-        with self.assertRaises(FileNotFoundError):
-            self.store.read_artifact_manifest(self.manifest.artifact_id)
-        self.assertEqual(self.fixture.effects, [])
-
-    async def test_verified_down_historical_use_allows_preflight_and_the_same_queue(self) -> None:
-        from datetime import UTC, datetime
-        from control_plane import testing_rebuild_service as service
-        from control_plane.odoo_testing_usage import OdooTestingUsage
-        from tests.support.down_lanes import record_lane_health
+    async def test_saved_signin_usage_does_not_block_preflight_or_submission(self) -> None:
         from tests.support.disposable_lanes import record_safety
 
         before = {
@@ -1727,9 +1653,6 @@ class TestingRebuildHttpTests(TestingRebuildHttpFixture, unittest.IsolatedAsynci
                 product=self.product
             )
         }
-        record_lane_health(
-            self.store, self.product, self.fixture.operation.context, datetime.now(UTC)
-        )
         record_safety(
             self.store, self.product, self.fixture.operation.context, "testing", usage="in_use"
         )
@@ -1738,9 +1661,6 @@ class TestingRebuildHttpTests(TestingRebuildHttpFixture, unittest.IsolatedAsynci
         )
         with (
             patch.object(preflight, "capture_rebuild_intent", return_value=intent),
-            patch.object(
-                service, "read_odoo_testing_usage", return_value=OdooTestingUsage("in_use")
-            ),
         ):
             inspected = await self.call("GET", path=self.url + "/inputs")
             submitted = await self.call("POST", self.payload)

@@ -30,9 +30,8 @@ from control_plane.dokploy.odoo_walkthrough import (
     ACCOUNT_JOURNAL_READ_PROGRAM,
     WALKTHROUGH_JOURNAL_DIRECTORY,
     TestingRead,
-    read_testing_task_usage,
+    read_testing_task_account,
     testing_account_dispatch_finished,
-    testing_task_unused,
 )
 from control_plane.odoo_testing_restore import TESTING_COPY_COMPLETION_PARAMETER
 from control_plane.odoo_connection_isolation import connection_isolation_library
@@ -320,7 +319,7 @@ class NativeProbeTests(unittest.TestCase):
         self.assertEqual(self.database_reads, 0)
 
     def test_empty_publication_witness_is_explicit_and_preserves_all_native_reads(self) -> None:
-        for mode in ("lane_usage", "usage", "isolation", "quiescence"):
+        for mode in ("task_account", "isolation", "quiescence"):
             with self.subTest(mode=mode):
                 self.spec.update(mode=mode, copy_binding="empty:" + "a" * 64, copy_witness="")
                 self.connection.copy = None
@@ -332,24 +331,12 @@ class NativeProbeTests(unittest.TestCase):
                 self.assertEqual(self.read(), TestingRead.COPY_CHANGED)
                 self.spec["copy_binding"] = "restored-copy"
                 self.assertEqual(self.read(), TestingRead.COPY_CHANGED)
-        self.spec.update(mode="lane_usage", copy_binding="empty:" + "a" * 64, copy_witness="")
-        self.connection.used = True
-        self.assertEqual(self.read(), TestingRead.PROTECTED_SIGNIN)
-        self.connection.used = False
+        self.spec.update(mode="isolation", copy_binding="empty:" + "a" * 64, copy_witness="")
         self.connection.isolation_readable = False
         self.assertEqual(self.read(), TestingRead.UNAVAILABLE)
 
-    def test_each_usage_checkpoint_requires_its_task_and_no_other_recent_signins(self) -> None:
-        self.spec["mode"] = "usage"
-        self.assertTrue(self.run_probe())
-        self.connection.used = True
-        self.assertFalse(self.run_probe())
-        self.connection.used = False
-        self.connection.active = False
-        self.assertFalse(self.run_probe())
-
     def test_isolation_is_current_and_fail_closed_at_every_usage_and_cleanup_probe(self) -> None:
-        for mode in ("lane_usage", "usage", "isolation"):
+        for mode in ("task_account", "isolation"):
             with self.subTest(mode=mode):
                 self.spec["mode"] = mode
                 self.connection.repair(self.connection.sql, apply=True)
@@ -372,10 +359,9 @@ class NativeProbeTests(unittest.TestCase):
         intent = {key: value for key, value in self.spec.items() if key not in {"mode", "probe"}}
         host, token, server = "https://provider.example", "fixture", "server"
 
-        def task() -> tuple[TestingRead, bool]:
-            return (
-                read_testing_task_usage(host=host, token=token, server_id=server, intent=intent),
-                testing_task_unused(host=host, token=token, server_id=server, intent=intent),
+        def task() -> TestingRead:
+            return read_testing_task_account(
+                host=host, token=token, server_id=server, intent=intent
             )
 
         def quiescent() -> bool:
@@ -391,21 +377,18 @@ class NativeProbeTests(unittest.TestCase):
             "control_plane.dokploy.odoo_walkthrough._read_remote",
             side_effect=self.host.read_remote,
         ) as remote:
-            self.assertEqual(task(), (TestingRead.CLEAR, True))
+            self.assertEqual(task(), TestingRead.CLEAR)
             self.assertTrue(quiescent())
             self.connection.active = False
-            self.assertEqual(task(), (TestingRead.TASK_ACCOUNT_CHANGED, False))
+            self.assertEqual(task(), TestingRead.TASK_ACCOUNT_CHANGED)
             self.connection.active = True
-            self.connection.used = True
-            self.assertEqual(task(), (TestingRead.PROTECTED_SIGNIN, False))
-            self.connection.used = False
             self.connection.free = False
             self.assertFalse(quiescent())
             self.connection.free = True
             self.connection.isolation_readable = False
-            self.assertEqual(task(), (TestingRead.UNAVAILABLE, False))
+            self.assertEqual(task(), TestingRead.UNAVAILABLE)
             self.assertFalse(quiescent())
             self.connection.isolation_readable = True
             remote.side_effect = NativeSourceUnavailable("fixture transport")
-            self.assertEqual(task(), (TestingRead.UNAVAILABLE, False))
+            self.assertEqual(task(), TestingRead.UNAVAILABLE)
             self.assertFalse(quiescent())

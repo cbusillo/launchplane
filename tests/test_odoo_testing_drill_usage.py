@@ -4,8 +4,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from control_plane.odoo_testing_drill_usage import (
-    DRILL_RECENT_USE_SECONDS,
-    read_drill_recent_signins,
+    inspect_drill_testing_copy,
 )
 from tests.test_odoo_testing_restore import generation
 
@@ -58,24 +57,6 @@ class DrillUsageReadTests(unittest.TestCase):
         self.current = self.enterContext(patch(module + "assert_selection_current"))
         self.inspect = self.enterContext(patch(module + "inspect_native_testing_receiver"))
 
-    def test_complete_boolean_is_bound_to_the_selected_testing_runtime(self) -> None:
-        now = datetime.now(timezone.utc)
-        for used in (True, False):
-            with self.subTest(used=used):
-                self.inspect.side_effect = lambda **kw: kw["receive"](
-                    {"type": "complete", "recent_signins": used}
-                )
-                self.assertEqual(
-                    read_drill_recent_signins(self.store, self.gen, now.timestamp()), used
-                )
-                spec = self.inspect.call_args.kwargs["spec"]
-                self.assertEqual(spec["generation"], self.gen.model_dump(mode="json"))
-                self.assertEqual(spec["database_name"], "testing_database")
-                self.assertEqual(
-                    datetime.fromisoformat(spec["usage_since"]),
-                    now - timedelta(seconds=DRILL_RECENT_USE_SECONDS),
-                )
-
     def test_incomplete_or_malformed_reads_never_mean_idle(self) -> None:
         for frame in (
             None,
@@ -88,9 +69,7 @@ class DrillUsageReadTests(unittest.TestCase):
             with self.subTest(frame=frame):
                 self.inspect.side_effect = lambda **kw: kw["receive"](frame) if frame else None
                 with self.assertRaises(ValueError):
-                    read_drill_recent_signins(
-                        self.store, self.gen, datetime.now(timezone.utc).timestamp()
-                    )
+                    inspect_drill_testing_copy(self.store, self.gen)
 
     def test_production_history_is_excluded_and_reclaim_reads_original_served_copy(self) -> None:
         now = datetime.now(timezone.utc)
@@ -105,58 +84,27 @@ class DrillUsageReadTests(unittest.TestCase):
             current.drill_database
         )
         self.inspect.side_effect = lambda **kw: kw["receive"](
-            {"type": "complete", "recent_signins": False}
+            {"type": "complete", "resources_qualified": True}
         )
-        self.assertFalse(
-            read_drill_recent_signins(
-                self.store,
-                current,
-                now.timestamp(),
-                history_generation=history,
-                history_database="original_database",
-            )
+        inspect_drill_testing_copy(
+            self.store,
+            current,
+            history_generation=history,
+            history_database="original_database",
         )
         spec = self.inspect.call_args.kwargs["spec"]
         self.assertEqual(spec["database_name"], "original_database")
-        self.assertEqual(
-            datetime.fromisoformat(spec["usage_since"]),
-            datetime.fromisoformat(history.prepared_at),
-        )
-
-    def test_signin_before_final_health_completion_still_protects_the_lane(self) -> None:
-        now = datetime.now(timezone.utc)
-        history = self.gen.model_copy(
-            update={
-                "prepared_at": (now - timedelta(hours=2)).isoformat(),
-                "completed_at": (now - timedelta(hours=1)).isoformat(),
-            }
-        )
-        signed_in = now - timedelta(minutes=90)
-
-        def read(**kwargs: object) -> None:
-            spec = kwargs["spec"]
-            assert isinstance(spec, dict)
-            receive = kwargs["receive"]
-            assert callable(receive)
-            receive(
-                {
-                    "type": "complete",
-                    "recent_signins": signed_in >= datetime.fromisoformat(spec["usage_since"]),
-                }
-            )
-
-        self.inspect.side_effect = read
-        self.assertTrue(read_drill_recent_signins(self.store, history, now.timestamp()))
+        self.assertTrue(spec["usage_reclaim"])
 
     def test_target_or_runtime_change_refuses_the_history(self) -> None:
         self.store.read_dokploy_target_id_record.return_value.target_id = "foreign-target"
         with self.assertRaises(ValueError):
-            read_drill_recent_signins(self.store, self.gen, datetime.now(timezone.utc).timestamp())
+            inspect_drill_testing_copy(self.store, self.gen)
         self.inspect.assert_not_called()
         self.store.read_dokploy_target_id_record.return_value.target_id = self.gen.target_id
         self.inspect.side_effect = lambda **kw: kw["receive"](
-            {"type": "complete", "recent_signins": False}
+            {"type": "complete", "resources_qualified": True}
         )
         self.current.side_effect = ValueError("runtime changed")
         with self.assertRaises(ValueError):
-            read_drill_recent_signins(self.store, self.gen, datetime.now(timezone.utc).timestamp())
+            inspect_drill_testing_copy(self.store, self.gen)

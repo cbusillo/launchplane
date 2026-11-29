@@ -11,7 +11,6 @@ from control_plane.dokploy.application_domains import require_exclusive_testing_
 from control_plane.contracts.deploy_target import ProviderTargetRecord
 from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
 from control_plane.generic_web_testing_exclusion import _target_reservations
-from control_plane.lane_usage import lane_usage_protected
 from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.testing_lane_hold import TestingHoldApplyRequest
 from control_plane.workflows.generic_web_deploy_provider import (
@@ -110,24 +109,8 @@ def qualify_application_staging_lift(
         raise ValueError("The application aliases another lane's recipient.")
     evidence = store.read_disposable_lane_safety(request.product, request.context, request.instance)
     recorded = recorded_lane_protection(target, evidence)
-    if (
-        evidence is not None
-        and (
-            lane_usage_protected(
-                store,
-                product=request.product,
-                context=request.context,
-                instance=request.instance,
-                usage=evidence.current_usage(),
-                require_unused=False,
-            )
-        )
-        or recorded.only_copy
-        or recorded.resources_protected
-    ):
-        raise DisposableLaneSafetyUnknown(
-            "Recorded person use or protected resources must be resolved."
-        )
+    if recorded.only_copy or recorded.resources_protected:
+        raise DisposableLaneSafetyUnknown("Protected data or resources must be resolved.")
     try:
         inventory = store.read_environment_inventory(
             context_name=request.context, instance_name=request.instance

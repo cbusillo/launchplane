@@ -435,47 +435,6 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
             self.assertEqual(await self.sync(), 409)
             driver.assert_not_called()
 
-    async def test_odoo_collection_reads_complete_usage_without_qualifying_data_or_isolation(
-        self,
-    ) -> None:
-        from control_plane.odoo_testing_usage import OdooTestingUsage
-
-        profile = self.store.read_product_profile_record("example-site")
-        self.store.write_product_profile_record(profile.model_copy(update={"driver_id": "odoo"}))
-        initial = self.store.read_product_profile_record("example-site")
-        for used in (False, True, None):
-            self.store.clear_disposable_lane_safety("example-site", self.context, "testing")
-            with patch(
-                "control_plane.http_app.read_odoo_testing_usage",
-                return_value=OdooTestingUsage(
-                    "unknown" if used is None else "in_use" if used else "unused",
-                    used,
-                    None if used is None else False,
-                    "serving_process_absent" if used is None else "complete",
-                ),
-            ) as reader:
-                inspected = await self.observe()
-                response = await self.observe(
-                    mode="collect",
-                    expected_binding_sha256=inspected.json()["result"]["binding_sha256"],
-                )
-                self.assertEqual(response.status_code, 202, response.text)
-                reader.assert_called_once()
-            evidence = self.store.read_disposable_lane_safety(
-                "example-site", self.context, "testing"
-            )
-            assert evidence is not None
-            self.assertEqual(
-                evidence.usage, "unknown" if used is None else "in_use" if used else "unused"
-            )
-            self.assertEqual((evidence.data, evidence.production_resources), ("unknown", "unknown"))
-            self.assertEqual(self.store.read_product_profile_record("example-site"), initial)
-            self.assertEqual(response.json()["result"]["odoo_usage"]["recent_signins"], used)
-            self.assertEqual(
-                response.json()["result"]["odoo_usage"]["reason_code"],
-                "serving_process_absent" if used is None else "complete",
-            )
-
     async def test_skipped_usage_reads_report_the_qualifying_precondition(self) -> None:
         from control_plane.contracts.dokploy_target_record import DokployTargetStaffTestingHold
 
@@ -516,7 +475,7 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
                     )
                     if scenario == "missing_target"
                     else nullcontext(),
-                    patch("control_plane.http_app.read_odoo_testing_usage") as reader,
+                    patch("control_plane.http_app.inspect_odoo_lane_runtime") as reader,
                 ):
                     inspected = await self.observe()
                     response = await self.observe(
@@ -562,9 +521,9 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
 
         def newer_usage(**kwargs: object) -> OdooTestingUsage:
             record_safety(self.store, "example-site", self.context, "testing", usage="in_use")
-            return OdooTestingUsage("unused", False, False)
+            return OdooTestingUsage(reason_code="complete")
 
-        with patch("control_plane.http_app.read_odoo_testing_usage", side_effect=newer_usage):
+        with patch("control_plane.http_app.inspect_odoo_lane_runtime", side_effect=newer_usage):
             response = await self.observe(
                 mode="collect", expected_binding_sha256=inspected.json()["result"]["binding_sha256"]
             )
@@ -572,48 +531,6 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
         evidence = self.store.read_disposable_lane_safety("example-site", self.context, "testing")
         assert evidence is not None
         self.assertEqual(evidence.usage, "in_use")
-
-    async def test_service_collection_accepts_complete_negative_probe_without_creation_history(
-        self,
-    ) -> None:
-        profile = self.store.read_product_profile_record("example-site")
-        self.store.write_product_profile_record(profile.model_copy(update={"driver_id": "odoo"}))
-        target = self.store.read_dokploy_target_record(
-            context_name=self.context, instance_name="testing"
-        )
-        inspected = await self.observe()
-        module = "control_plane.odoo_testing_usage."
-        with (
-            patch(
-                module + "source.read_dokploy_config",
-                return_value=("https://provider.invalid", "private-token"),
-            ),
-            patch(
-                module + "api.fetch_dokploy_target_payload",
-                return_value={
-                    "name": target.target_name,
-                    "appName": "fixture-project",
-                    "serverId": "fixture-server",
-                },
-            ),
-            patch(
-                module + "_read_remote",
-                side_effect=lambda **kw: kw["receive"](
-                    {"type": "complete", "recent_signins": False, "authenticated_sessions": False}
-                ),
-            ) as transport,
-        ):
-            response = await self.observe(
-                mode="collect", expected_binding_sha256=inspected.json()["result"]["binding_sha256"]
-            )
-        self.assertEqual(response.status_code, 202, response.text)
-        transport.assert_called_once()
-        self.assertEqual(response.json()["result"]["usage"], "unused")
-        self.assertEqual(
-            response.json()["result"]["odoo_usage"]["reason_code"],
-            "complete",
-        )
-        self.assertNotIn("private-token", response.text)
 
     async def test_unknown_reads_and_assertions_cannot_clear_use_after_binding_change(self) -> None:
         from control_plane.odoo_testing_usage import OdooTestingUsage
@@ -630,7 +547,7 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
         inspected = await self.observe()
         for mode in ("collect", "record"):
             with patch(
-                "control_plane.http_app.read_odoo_testing_usage", return_value=OdooTestingUsage()
+                "control_plane.http_app.inspect_odoo_lane_runtime", return_value=OdooTestingUsage()
             ):
                 response = await self.observe(
                     mode=mode, expected_binding_sha256=inspected.json()["result"]["binding_sha256"]
@@ -666,14 +583,14 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
 
             def expired(**kwargs: object) -> OdooTestingUsage:
                 clock.return_value = started + timedelta(seconds=2)
-                return OdooTestingUsage("unused", False, False)
+                return OdooTestingUsage(reason_code="complete")
 
             from control_plane.contracts.application_resource_observation import (
                 ApplicationResourceObservation,
             )
 
             with (
-                patch("control_plane.http_app.read_odoo_testing_usage", side_effect=expired),
+                patch("control_plane.http_app.inspect_odoo_lane_runtime", side_effect=expired),
                 patch(
                     "control_plane.dokploy.application_resources.collect_application_resource_observation",
                     return_value=ApplicationResourceObservation(),
@@ -693,7 +610,7 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
             context_name=self.context, instance_name="testing"
         )
         self.store.write_dokploy_target_id_record(target_id.model_copy(update={"instance": "prod"}))
-        with patch("control_plane.http_app.read_odoo_testing_usage") as reader:
+        with patch("control_plane.http_app.inspect_odoo_lane_runtime") as reader:
             response = await self.observe(
                 mode="collect", expected_binding_sha256=inspected.json()["result"]["binding_sha256"]
             )
@@ -721,13 +638,13 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
                 recorded_by="fixture",
             )
             self.store.write_dokploy_target_record(target)
-            return OdooTestingUsage("unused", False, False)
+            return OdooTestingUsage(reason_code="complete")
 
         for effect, expected in (
             (NativeSourceAuthorizationDenied("private-provider-error"), 403),
             (change_hold, 409),
         ):
-            with patch("control_plane.http_app.read_odoo_testing_usage", side_effect=effect):
+            with patch("control_plane.http_app.inspect_odoo_lane_runtime", side_effect=effect):
                 response = await self.observe(
                     mode="collect",
                     expected_binding_sha256=inspected.json()["result"]["binding_sha256"],
@@ -1328,7 +1245,7 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
             "control_plane.http_app.control_plane_live_target_runtime.apply_live_target_runtime_environment",
             return_value={},
         ) as driver:
-            record_safety(self.store, "example-site", self.context, "testing", usage="in_use")
+            record_safety(self.store, "example-site", self.context, "testing", data="only_copy")
             self.assertEqual(await self.sync(), 409)
             driver.assert_not_called()
             record_safety(self.store, "example-site", self.context, "testing")
@@ -1687,12 +1604,11 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
             self.assertEqual(await self.sync(instance="prod"), 403)
             driver.assert_not_called()
 
-    async def test_protected_use_or_unknown_custody_never_reaches_the_driver(self) -> None:
+    async def test_protected_custody_or_sharing_never_reaches_the_driver(self) -> None:
         with patch(
             "control_plane.http_app.control_plane_live_target_runtime.apply_live_target_runtime_environment"
         ) as driver:
             for changes in (
-                {"usage": "in_use"},
                 {"data": "only_copy"},
                 {"production_resources": "shared"},
             ):
@@ -1894,12 +1810,11 @@ class DisposableCreationFactsTests(_DisposableRuntimeAuthorityFixture):
         with self.assertRaises(DisposableLaneSafetyUnknown):
             self.admit()
 
-    def test_creation_does_not_override_observed_use_needed_copy_or_shared_production(self) -> None:
+    def test_creation_does_not_override_needed_copy_or_shared_production(self) -> None:
         from control_plane.disposable_lanes import DisposableLaneSafetyUnknown
 
         self.record_creation()
         for unsafe in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):
@@ -1975,7 +1890,7 @@ class DisposableCreationFactsTests(_DisposableRuntimeAuthorityFixture):
             ({"replaces_operation_id": "other-original"}, True),
             ({"replaced_target_id": "other-target"}, True),
             ({"isolation_evidence": "human:resources-still-attached"}, False),
-            ({"usage": "in_use"}, False),
+            ({"usage": "in_use"}, True),
             ({"data": "only_copy"}, False),
         )
         for changes, admitted in cases:

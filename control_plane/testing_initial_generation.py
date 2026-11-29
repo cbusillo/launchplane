@@ -1,18 +1,15 @@
 """Initial testing custody, separate from stranded replacement operation history."""
 
 from enum import StrEnum
-from pathlib import Path
 
 from control_plane.contracts.canonical_json import canonical_json_sha256
 from control_plane.contracts.disposable_lane import DisposableTestingResourcePreparation
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
-from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
 from control_plane.disposable_lanes import (
     disposable_lane_binding_sha256,
     disposable_lane_configuration,
 )
-from control_plane.lane_usage import evaluate_lane_usage
-from control_plane.odoo_testing_usage import read_odoo_testing_usage
+from control_plane.testing_lane_hold import TESTING_HOLD_REFUSAL
 from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.testing_replacement_resources import (
     TestingReplacementResourcesRequest,
@@ -97,58 +94,23 @@ def require_initial_bootstrap_prerequisites(
 
 
 def require_initial_usage(
-    root: Path,
     store: PostgresRecordStore,
-    product: str,
     request: TestingReplacementResourcesRequest,
 ) -> None:
     allocation = store.read_disposable_resource_preparation(request.operation_id)
     if allocation is None or allocation.retained_target_record is None:
         raise ValueError("Original testing custody is unavailable.")
-    target = allocation.retained_target_record
-    target_id = DokployTargetIdRecord(
-        context=request.context,
-        instance="testing",
-        target_id=allocation.retained_target_id,
-        updated_at=target.updated_at,
-    )
-    require_testing_generation_usage(root, store, product, request.context, target, target_id)
+    require_testing_generation_usage(store, request.context, allocation.retained_target_record)
 
 
 def require_testing_generation_usage(
-    root: Path,
     store: PostgresRecordStore,
-    product: str,
     context: str,
     target: DokployTargetRecord,
-    target_id: DokployTargetIdRecord,
 ) -> None:
     current = store.read_dokploy_target_record(context_name=context, instance_name="testing")
     if (
         target.policies.staff_testing_hold is not None
         or current.policies.staff_testing_hold is not None
     ):
-        raise ValueError("A hold protects testing.")
-    usage = read_odoo_testing_usage(
-        target=target,
-        target_id=target_id,
-        control_plane_root=root,
-        database_url=store.database_url,
-        record_store=store,
-        product=product,
-    )
-    evidence = store.read_disposable_lane_safety(product, context, "testing")
-    known_use = evidence is not None and evidence.current_usage() == "in_use"
-    decision = evaluate_lane_usage(
-        store,
-        profile=store.read_product_profile_record(product),
-        target=target,
-        target_id=target_id,
-        instance="testing",
-        usage="in_use" if known_use else usage.usage,
-        runtime_stopped=usage.reason_code == "serving_container_stopped",
-    )
-    if decision.protected:
-        raise ValueError("Original testing use is protected.")
-    # Data custody is preserved by construction: only the separately named empty
-    # target is ever written. No positive fact is asserted about the old copy.
+        raise ValueError(TESTING_HOLD_REFUSAL)

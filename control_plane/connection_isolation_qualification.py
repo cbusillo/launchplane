@@ -8,7 +8,7 @@ from control_plane.disposable_lanes import (
     disposable_lane_configuration,
 )
 from control_plane.dokploy.compose import ODOO_DATABASE_DATA_DIRECTORY
-from control_plane.lane_usage import lane_usage_protected
+from control_plane.testing_lane_hold import TESTING_HOLD_REFUSAL
 from control_plane.copy_readback_diagnostics import ReadbackPredicate, readback_predicate_library
 
 
@@ -26,7 +26,7 @@ def require_connection_isolation_lane(
     if target.target_type != "compose" or not target_id.target_id:
         raise DisposableLaneSafetyUnknown("Connection isolation requires a tracked compose target.")
     if target.policies.staff_testing_hold is not None:
-        raise DisposableLaneSafetyUnknown("The lane is held for staff testing.")
+        raise DisposableLaneSafetyUnknown(TESTING_HOLD_REFUSAL)
     if any(
         (other.context, other.instance) != (context, instance)
         and other.target_id == target_id.target_id
@@ -38,24 +38,8 @@ def require_connection_isolation_lane(
     # It does not turn absent or stale observations into unused/reproducible facts.
     # Known exceptions remain protective even after their observation expires.
     recorded = recorded_lane_protection(target, protection)
-    if (
-        protection is not None
-        and (
-            lane_usage_protected(
-                store,
-                product=product,
-                context=context,
-                instance=instance,
-                usage=protection.current_usage(),
-                require_unused=False,
-            )
-        )
-        or recorded.only_copy
-        or recorded.resources_protected
-    ):
-        raise DisposableLaneSafetyUnknown(
-            "A recorded use, needed-copy or sharing protection applies."
-        )
+    if recorded.only_copy or recorded.resources_protected:
+        raise DisposableLaneSafetyUnknown("A needed-copy or sharing protection applies.")
     return disposable_lane_binding_sha256(
         profile,
         target,

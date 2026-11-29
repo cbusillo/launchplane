@@ -367,9 +367,7 @@ class PreviewReservationRecoveryTests(unittest.TestCase):
             request=body,
             actor=walkthrough_actor(caller),
             trace="fixture",
-            plan=WalkthroughPlan(
-                digest, digest, "original", digest, "", "fixture-secret", connection
-            ),
+            plan=WalkthroughPlan(digest, digest, "original", digest, "fixture-secret", connection),
         )
         self.reservation = self.store.reserve_mutation(
             scope=walkthrough_activity_scope(product),
@@ -1690,7 +1688,6 @@ class PreviewReservationRecoveryTests(unittest.TestCase):
         self.remove_original_intent()
         self.observe_inventory("pr-42")
         for facts in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):

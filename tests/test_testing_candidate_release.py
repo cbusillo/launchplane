@@ -458,25 +458,15 @@ class CandidateReleaseGuardTests(unittest.TestCase):
             ):
                 release.require_candidate_unselected(Path("/unused"), store, allocation)
 
-    def test_recent_signin_keeps_the_lane_and_unknown_use_proceeds(self) -> None:
-        for recent in (True, False, None):
-            with (
-                self.subTest(recent=recent),
-                patch.object(
-                    release, "read_odoo_testing_usage", return_value=Mock(recent_signins=recent)
-                ),
-            ):
-                if recent is True:
-                    self.assertEqual(
-                        self.refusal(
-                            lambda: release.require_lane_releasable(
-                                Path("/unused"), Mock(), failed_operation()
-                            )
-                        ),
-                        "testing_in_use",
-                    )
-                else:
-                    release.require_lane_releasable(Path("/unused"), Mock(), failed_operation())
+    def test_lane_release_refuses_a_tracked_hold_and_names_how_to_lift_it(self) -> None:
+        store = Mock()
+        target = store.read_dokploy_target_record.return_value
+        target.policies.staff_testing_hold = Mock()
+        with self.assertRaisesRegex(TestingCandidateReleaseRefused, "lift it") as refusal:
+            release.require_lane_releasable(store, failed_operation())
+        self.assertEqual(refusal.exception.code, "testing_staff_hold")
+        target.policies.staff_testing_hold = None
+        release.require_lane_releasable(store, failed_operation())
 
 
 class CandidateReleaseFixture(unittest.TestCase):
@@ -508,7 +498,7 @@ class CandidateReleaseFixture(unittest.TestCase):
             patch.object(release, "candidate_routed", return_value=False)
         )
         self.usage = self.enterContext(
-            patch.object(release, "require_lane_releasable", return_value="")
+            patch.object(release, "require_lane_releasable", return_value=None)
         )
         self.applied: list[str] = []
         self.interrupt = False
@@ -637,10 +627,10 @@ class CandidateReleaseRouteTests(CandidateReleaseFixture):
         )
         self.assertEqual(len(self.applied), 1)
 
-    def test_current_use_refuses_before_effect_and_releases_reservation(self) -> None:
+    def test_staff_hold_refuses_before_effect_and_releases_reservation(self) -> None:
         reviewed = self.post().json()["plan_sha256"]
         self.usage.side_effect = TestingCandidateReleaseRefused(
-            "testing_in_use", "A person is using it."
+            "testing_staff_hold", "A staff hold is active."
         )
         refused = self.post(key="release", mode="apply", reviewed_plan_sha256=reviewed)
         self.assertEqual(refused.status_code, 409, refused.text)
@@ -657,7 +647,7 @@ class CandidateReleaseRouteTests(CandidateReleaseFixture):
 
         def acquire(_operation: str) -> Any:
             self.usage.side_effect = TestingCandidateReleaseRefused(
-                "testing_in_use", "A person arrived after fresh planning."
+                "testing_staff_hold", "A staff hold was set after fresh planning."
             )
             return nullcontext(lambda: None)
 
@@ -682,7 +672,7 @@ class CandidateReleaseRouteTests(CandidateReleaseFixture):
             self.assertEqual(response.json()["detail"]["code"], "mutation_reconciliation_required")
         self.assertEqual(len(self.applied), 1)
         self.usage.side_effect = TestingCandidateReleaseRefused(
-            "testing_in_use", "A person is using it."
+            "testing_staff_hold", "A staff hold is active."
         )
         self.uncertain = False
         observed = self.post(key="release", mode="readback", reviewed_plan_sha256=reviewed)
@@ -841,7 +831,7 @@ class AutomaticCandidateReleaseTests(CandidateReleaseFixture):
         self.assertNotIn("reason_code", readback.json())
 
     def test_each_refusal_keeps_the_candidate_and_names_it(self) -> None:
-        lane_refusals = ("testing_in_use",)
+        lane_refusals = ("testing_staff_hold",)
         for code in (*lane_refusals, "candidate_release_selected", "candidate_release_unavailable"):
             with self.subTest(code=code):
                 self.usage.side_effect, self.routed.side_effect = None, None
@@ -862,14 +852,14 @@ class AutomaticCandidateReleaseTests(CandidateReleaseFixture):
 
         def changed_use(*_args: object) -> None:
             if planned:
-                raise TestingCandidateReleaseRefused("testing_in_use", "A person arrived.")
+                raise TestingCandidateReleaseRefused("testing_staff_hold", "A staff hold was set.")
             planned.append(True)
 
         self.usage.side_effect = changed_use
         self.release_failed()
         view = self.view()
         self.assertEqual(view.status, "held")
-        self.assertIn("testing_in_use", view.reasons)
+        self.assertIn("testing_staff_hold", view.reasons)
         self.assertEqual(self.applied, [])
 
     def test_selection_after_planning_reports_the_fresh_protection(self) -> None:

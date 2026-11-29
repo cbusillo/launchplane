@@ -865,7 +865,7 @@ from control_plane.disposable_lane_collection import (
     collect_testing_resource_facts,
     disposable_collection_coverage,
 )
-from control_plane.odoo_testing_usage import read_odoo_testing_usage, OdooTestingUsage
+from control_plane.odoo_testing_usage import inspect_odoo_lane_runtime, OdooTestingUsage
 from control_plane.testing_never_served import read_never_served_testing_usage
 from control_plane.testing_rebuild_service import TestingRebuildRefused
 from control_plane.testing_rebuild_authorization import (
@@ -25160,20 +25160,18 @@ def create_launchplane_fastapi_app(
                 else:
                     try:
                         odoo_usage = await run_in_threadpool(
-                            read_odoo_testing_usage,
+                            inspect_odoo_lane_runtime,
                             target=target,
                             target_id=target_id,
                             control_plane_root=resolved_control_plane_root,
                             database_url=store.database_url,
-                            record_store=store,
-                            product=profile.product,
                         )
                     except NativeSourceAuthorizationDenied:
                         raise _launchplane_http_error(
                             status_code=403,
                             trace_id=trace_id,
                             code="authorization_denied",
-                            message="The provider refused the Odoo testing usage read.",
+                            message="The provider refused the Odoo testing runtime inspection.",
                         ) from None
                     current_profile = store.read_product_profile_record(profile.product)
                     current_target = store.read_dokploy_target_record(
@@ -25239,7 +25237,6 @@ def create_launchplane_fastapi_app(
                             store,
                             product=profile.product,
                             context=observation.context,
-                            now=store.disposable_lane_observation_time(),
                             root=resolved_control_plane_root,
                             trace_id=trace_id,
                         )

@@ -289,7 +289,6 @@ class TaskRouteTests(unittest.TestCase):
             "b" * 64,
             "testing",
             "c" * 64,
-            "2026-10-15T00:00:00Z",
             "task-fixture",
             connection,
         )
@@ -319,7 +318,10 @@ class TaskRouteTests(unittest.TestCase):
             )
         )
         self.unused = self.stack.enter_context(
-            patch("control_plane.odoo_walkthrough.testing_task_unused", return_value=True)
+            patch(
+                "control_plane.odoo_walkthrough.read_testing_task_account",
+                return_value=TestingRead.CLEAR,
+            )
         )
         self.stack.enter_context(
             patch(

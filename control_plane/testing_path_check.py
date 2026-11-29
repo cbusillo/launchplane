@@ -45,7 +45,7 @@ _WALKTHROUGH_DESCRIPTIONS = {
     WalkthroughPrerequisite.GENERATION: "Verify the current generation still owns its independent target and resources.",
     WalkthroughPrerequisite.GENERATION_MISSING: "Qualify a native testing publication or completed sanitized generation before provisioning a task account.",
     WalkthroughPrerequisite.GENERATION_INCOMPLETE: "Wait for the testing generation to complete its sanitized copy.",
-    WalkthroughPrerequisite.USE: "Resolve the testing hold, protected use or sole-copy custody before provisioning.",
+    WalkthroughPrerequisite.USE: "Lift the staff-testing hold or resolve sole-copy custody before provisioning.",
     WalkthroughPrerequisite.PHYSICAL_COPY: "Verify the physical testing copy, storage, network and image.",
     WalkthroughPrerequisite.RUNTIME: "Verify the running testing target matches the generation.",
     WalkthroughPrerequisite.ORIGIN: "Verify the testing HTTPS origin belongs to this target.",
@@ -55,7 +55,6 @@ _WALKTHROUGH_DESCRIPTIONS = {
     WalkthroughPrerequisite.RUNNER_CHANGED: "The testing runner identity, image or database differs from the selected runtime.",
     WalkthroughPrerequisite.COPY_WITNESS_CHANGED: "The running database does not carry this generation's copy witness; preserve the copy.",
     WalkthroughPrerequisite.ISOLATION_REFUSED: "Connection isolation readback refused; use the supported isolation repair and readback.",
-    WalkthroughPrerequisite.PROTECTED_SIGNIN: "A protected sign-in was observed since preparation; preserve that use.",
     WalkthroughPrerequisite.CREDENTIAL: "Supply the task id to verify its account access and custody.",
 }
 
@@ -354,12 +353,7 @@ def read_testing_prerequisites(
         )
 
     def current_use() -> None:
-        if root is None:
-            raise RuntimeError("Testing usage needs the service runtime.")
         target = store.read_dokploy_target_record(context_name=context, instance_name="testing")
-        target_id = store.read_dokploy_target_id_record(
-            context_name=context, instance_name="testing"
-        )
         preparation = (
             store.read_disposable_resource_preparation(operation_id) if operation_id else None
         )
@@ -372,9 +366,7 @@ def read_testing_prerequisites(
             raise TestingPathHoldActive
         if preparation is not None:
             require_initial_usage(
-                root,
                 store,
-                profile.product,
                 TestingReplacementResourcesRequest(
                     context=context,
                     operation_id=preparation.operation_id,
@@ -383,9 +375,7 @@ def read_testing_prerequisites(
                 ),
             )
         else:
-            require_testing_generation_usage(
-                root, store, profile.product, context, target, target_id
-            )
+            require_testing_generation_usage(store, context, target)
 
     try:
         preparation = (
@@ -410,7 +400,7 @@ def read_testing_prerequisites(
         check(
             "testing_generation_use",
             "testing_initial_usage_unverified",
-            "Verify current testing use before replacing or creating a generation; preserve staff holds.",
+            "Verify that no staff-testing hold protects the generation.",
             current_use,
         )
     return tuple(steps)

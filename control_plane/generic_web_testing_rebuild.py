@@ -786,9 +786,7 @@ class GenericWebTestingRebuildExecution:
             self.intent.before.target
         ):
             raise NativeTestingRebuildAdmissionChanged("The retained testing target changed.")
-        check_testing_rebuild_protection(
-            self.root, self.store, self.operation, self.intent, actor=self.actor
-        )
+        check_testing_rebuild_protection(self.store, self.operation, self.intent, actor=self.actor)
 
     def owns_interlock(self, hold: DokployTargetStaffTestingHold | None) -> bool:
         return (

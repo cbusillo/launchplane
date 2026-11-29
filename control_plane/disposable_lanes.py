@@ -16,7 +16,8 @@ from control_plane.contracts.runtime_environment_record import RuntimeEnvironmen
 from control_plane.contracts.secret_record import SecretBinding, SecretRecord
 from control_plane.contracts.odoo_instance_override_record import OdooInstanceOverrideRecord
 from control_plane.contracts.runtime_key_safety_policy import RuntimeKeySafetyPolicyRecord
-from control_plane.lane_usage import evaluate_lane_usage
+from control_plane.lane_restart_downtime import verified_down_for_restart
+from control_plane.testing_lane_hold import TESTING_HOLD_REFUSAL
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
 
 if TYPE_CHECKING:
@@ -311,7 +312,6 @@ def require_disposable_lane(
     preview: PreviewRecord | None = None,
     now: datetime | None = None,
     testing_hold_actor: str = "",
-    usage_store: object | None = None,
 ) -> str:
     profile = store.read_product_profile_record(product)
     if instance == "prod" or any(
@@ -374,9 +374,7 @@ def require_disposable_lane(
             or hold.recorded_by != testing_hold_actor
             or hold.rehearsal is None
         ):
-            raise DisposableLaneSafetyUnknown(
-                "The lane is held for staff testing; usage must be resolved before disposable work."
-            )
+            raise DisposableLaneSafetyUnknown(TESTING_HOLD_REFUSAL)
         # Only undo this service's rehearsal-hold metadata for qualification.
         # All actual resource/configuration changes still invalidate the observation.
         rehearsal_binding = hold.rehearsal.binding_sha256
@@ -388,33 +386,28 @@ def require_disposable_lane(
             }
         )
     evidence = store.read_disposable_lane_safety(product, context, instance)
-    usage = evaluate_lane_usage(
-        usage_store if usage_store is not None else store,
-        profile=profile,
-        target=target,
-        target_id=target_id,
-        instance=instance,
-        usage=evidence.current_usage(now) if evidence else "unknown",
-        require_unused=not (preview_operation or retirement),
-        now=now,
-        runtime_stopped=runtime_stopped,
-    )
     binding = disposable_lane_binding_sha256(
         profile, target, target_id, preview, disposable_lane_configuration(store, context, instance)
     )
     protection = recorded_lane_protection(target, evidence, preview)
     down_recovery = (
-        recovery and not (preview_operation or retirement) and usage.reason == "verified_down"
+        same_artifact_restart
+        and restart_running
+        and recovery
+        and not (preview_operation or retirement)
+        and target is not None
+        and target_id is not None
+        and verified_down_for_restart(
+            store, profile, target, target_id, runtime_stopped=runtime_stopped, now=now
+        )
     )
     if same_artifact_restart and (not restart_running or down_recovery):
         if instance != "testing" or preview is not None:
             raise DisposableLaneSafetyUnknown(
                 "Existing-container recovery requires an owned testing lane."
             )
-        if usage.protected or protection.resources_protected:
-            raise DisposableLaneSafetyUnknown(
-                "Recovery is held by use, needed data or shared production resources."
-            )
+        if protection.resources_protected:
+            raise DisposableLaneSafetyUnknown("Recovery is held by shared production resources.")
         return ""
     if preview_operation:
         if not owned_preview or profile.driver_id != "odoo":
@@ -440,9 +433,9 @@ def require_disposable_lane(
         # Retirement stops an owned application; it neither starts a lane nor
         # needs a recipe for reproducing disposable output. Known exceptions
         # remain holds, including old observations: expiry cannot erase them.
-        if usage.protected or protection.resources_protected or protection.only_copy:
+        if protection.resources_protected or protection.only_copy:
             raise DisposableLaneSafetyUnknown(
-                "Retirement is held by recorded usage, needed data or shared resources."
+                "Retirement is held by needed data or shared resources."
             )
         retired_secret_ids = {
             item.secret_id
@@ -465,14 +458,13 @@ def require_disposable_lane(
             disposable_lane_configuration(store, context, instance),
         )
     if (
-        usage.protected
-        or protection.only_copy
+        protection.only_copy
         or protection.shared
         or protection.separation_ready
         and not separation_only
     ):
         raise DisposableLaneSafetyUnknown(
-            "The lane is in use, holds needed data or shares production resources."
+            "The lane holds needed data or shares production resources."
         )
     if rehearsal_binding and binding != rehearsal_binding:
         raise DisposableLaneSafetyUnknown("The rehearsal's original lane binding changed.")
@@ -586,11 +578,7 @@ def require_unprotected_preview(
 ) -> None:
     protection = recorded_lane_protection(target, evidence, preview)
     if target is not None and target.policies.staff_testing_hold is not None:
-        raise DisposableLaneSafetyUnknown(
-            f"The preview has a staff-testing hold: {target.policies.staff_testing_hold.reason}"
-        )
-    if evidence is not None and evidence.current_usage() == "in_use":
-        raise DisposableLaneSafetyUnknown("The preview has recorded current human use.")
+        raise DisposableLaneSafetyUnknown(TESTING_HOLD_REFUSAL)
     if protection.only_copy:
         raise DisposableLaneSafetyUnknown("The preview holds the only needed copy of data.")
     if protection.resources_protected:

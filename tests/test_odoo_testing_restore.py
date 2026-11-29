@@ -1154,49 +1154,6 @@ class FreshTestingHostProgramTests(unittest.TestCase):
             )
         )
 
-    def test_drill_usage_reads_successful_logins_without_starting_or_restoring(self) -> None:
-        from datetime import datetime, timezone
-
-        self.spec.update(
-            inspection_only=True,
-            usage_only=True,
-            usage_since=datetime.now(timezone.utc).isoformat(),
-        )
-        self.existing_database = True
-        command = self.command
-        for used in (True, False):
-            with self.subTest(used=used):
-                self.calls.clear()
-
-                def database_read(arguments: list[str], **kwargs: Any) -> Any:
-                    query = kwargs.get("input") or b""
-                    if b"ir_config_parameter" in query:
-                        result = self.spec["copy_binding_sha256"].encode()
-                    elif b"res_users_log" in query:
-                        result = b"t" if used else b"f"
-                    else:
-                        return command(arguments, **kwargs)
-                    self.calls.append(arguments)
-                    return subprocess.CompletedProcess(arguments, 0, stdout=result, stderr=b"")
-
-                with patch.object(self, "command", side_effect=database_read):
-                    status, output = self.run_program()
-                self.assertEqual(status, 0, output)
-                frames = [
-                    json.loads(line.removeprefix("fixture:"))
-                    for line in output.splitlines()
-                    if line.startswith("fixture:")
-                ]
-                self.assertEqual(frames, [{"type": "complete", "recent_signins": used}])
-                self.assertFalse(
-                    any(
-                        call[:2] in (["docker", "stop"], ["docker", "start"], ["docker", "cp"])
-                        or "rm" in call
-                        or call[0] in {"ssh", "rsync"}
-                        for call in self.calls
-                    )
-                )
-
     def test_drill_without_login_database_preserves_unknown_use_and_resource_proof(self) -> None:
         from datetime import datetime, timezone
 
@@ -1212,9 +1169,9 @@ class FreshTestingHostProgramTests(unittest.TestCase):
             for line in output.splitlines()
             if line.startswith("fixture:")
         ]
-        from control_plane.odoo_testing_drill_usage import parse_drill_usage_result
+        from control_plane.odoo_testing_drill_usage import require_drill_copy_inspection
 
-        self.assertIsNone(parse_drill_usage_result(frames))
+        require_drill_copy_inspection(frames)
 
     def test_login_query_failure_is_unknown_but_permission_refusal_is_denied(self) -> None:
         from datetime import datetime, timezone
@@ -1309,7 +1266,7 @@ class FreshTestingHostProgramTests(unittest.TestCase):
         self.assertEqual(frames[0]["kind"], "unavailable")
 
     def test_down_lane_resource_qualification_does_not_need_login_database(self) -> None:
-        from control_plane.odoo_testing_drill_usage import parse_drill_usage_result
+        from control_plane.odoo_testing_drill_usage import require_drill_copy_inspection
 
         self.spec.update(inspection_only=True, usage_only=True, usage_required=False)
         status, output = self.run_program()
@@ -1319,7 +1276,7 @@ class FreshTestingHostProgramTests(unittest.TestCase):
             for line in output.splitlines()
             if line.startswith("fixture:")
         ]
-        self.assertIsNone(parse_drill_usage_result(frames))
+        require_drill_copy_inspection(frames)
         self.assertFalse(
             any(call[:2] in (["docker", "stop"], ["docker", "start"]) for call in self.calls)
         )
@@ -1412,7 +1369,7 @@ class FreshTestingHostProgramTests(unittest.TestCase):
                     frame,
                     {"type": "complete", "new_copy_serving": True}
                     if opened
-                    else {"type": "complete", "recent_signins": False},
+                    else {"type": "complete", "resources_qualified": True},
                 )
         self.assertFalse(
             any(call[:2] in (["docker", "stop"], ["docker", "start"]) for call in self.calls)

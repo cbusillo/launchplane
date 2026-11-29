@@ -79,20 +79,6 @@ def separation_admission(
         raise ValueError(
             "The testing target aliases another lane; shared targets cannot be changed."
         )
-    evidence = store.read_disposable_lane_safety(request.product, request.context, request.instance)
-    from control_plane.lane_usage import lane_usage_protected
-
-    if evidence is not None and lane_usage_protected(
-        store,
-        product=request.product,
-        context=request.context,
-        instance=request.instance,
-        usage=evidence.current_usage(),
-        require_unused=False,
-    ):
-        raise ValueError(
-            "Recorded person use must be resolved before changing testing configuration."
-        )
     hold = target.policies.staff_testing_hold
     if hold is None or hold.purpose != "isolation_staging" or hold.recorded_by != actor:
         raise ValueError(

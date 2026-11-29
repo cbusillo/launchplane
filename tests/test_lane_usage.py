@@ -19,7 +19,7 @@ from control_plane.contracts.product_profile_record import (
 )
 from control_plane.contracts.route_binding_record import EnvironmentRouteBindingRecord
 from control_plane.disposable_lanes import DisposableLaneSafetyUnknown, require_disposable_lane
-from control_plane.lane_usage import LaneUsageDecision, evaluate_lane_usage
+from control_plane.lane_restart_downtime import verified_down_for_restart
 from control_plane.storage.postgres import PostgresRecordStore
 from tests.support.disposable_lanes import prepare_held_rebuild, record_safety
 from tests.support.down_lanes import record_lane_health
@@ -66,20 +66,16 @@ class LaneUsageTests(unittest.TestCase):
                 )
             )
 
-    def decision(
-        self, usage: str = "in_use", instance: str = "testing", *, runtime_stopped: bool = False
-    ) -> LaneUsageDecision:
-        return evaluate_lane_usage(
+    def down(self, instance: str = "testing", *, runtime_stopped: bool = False) -> bool:
+        return verified_down_for_restart(
             self.store,
-            profile=self.store.read_product_profile_record(self.product),
-            target=self.store.read_dokploy_target_record(
+            self.store.read_product_profile_record(self.product),
+            self.store.read_dokploy_target_record(
                 context_name=self.context, instance_name=instance
             ),
-            target_id=self.store.read_dokploy_target_id_record(
+            self.store.read_dokploy_target_id_record(
                 context_name=self.context, instance_name=instance
             ),
-            instance=instance,
-            usage=usage,
             now=self.now,
             runtime_stopped=runtime_stopped,
         )
@@ -99,25 +95,6 @@ class LaneUsageTests(unittest.TestCase):
             recovery=True,
         )
 
-    def test_down_without_hold_allows_unknown_and_historical_automated_use_across_drivers(
-        self,
-    ) -> None:
-        for payload in (
-            _generic_site_profile_payload(),
-            _odoo_profile_payload_with_prod_lane("example-odoo"),
-        ):
-            with self.subTest(driver=payload["driver_id"]):
-                self.seed(payload)
-                ids = self.health()
-                for usage in ("unknown", "in_use"):
-                    decision = self.decision(usage)
-                    self.assertFalse(decision.protected)
-                    self.assertEqual(set(decision.observation_ids), set(ids))
-                    self.assertLess(
-                        datetime.fromisoformat(decision.down_since),
-                        datetime.fromisoformat(decision.down_until),
-                    )
-
     def test_current_staff_hold_always_blocks_down_lane(self) -> None:
         self.health()
         target = self.store.read_dokploy_target_record(
@@ -131,12 +108,12 @@ class LaneUsageTests(unittest.TestCase):
                 update={"policies": target.policies.model_copy(update={"staff_testing_hold": hold})}
             )
         )
-        for usage in ("unknown", "in_use"):
-            self.assertTrue(self.decision(usage).protected)
+        with self.assertRaisesRegex(DisposableLaneSafetyUnknown, "lift it"):
+            self.require()
 
     def test_legacy_down_probes_cannot_hide_unobserved_split_hosts(self) -> None:
         self.health()
-        self.assertFalse(self.decision().protected)
+        self.assertTrue(self.down())
         profile = self.store.read_product_profile_record(self.product)
         lane = next(lane for lane in profile.lanes if lane.instance == "testing")
         domain = urlsplit(lane.base_url).hostname
@@ -151,7 +128,7 @@ class LaneUsageTests(unittest.TestCase):
             "attested_at": payload["updated_at"],
         }
         self.store.write_route_binding_record(EnvironmentRouteBindingRecord.model_validate(payload))
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
 
     def test_verified_down_repair_does_not_need_a_running_copy_safety_observation(self) -> None:
         self.health()
@@ -214,8 +191,6 @@ class LaneUsageTests(unittest.TestCase):
             with self.subTest(status=status):
                 if status is not None:
                     self.health(status=status)
-                self.assertFalse(self.decision("unknown").protected)
-                self.assertTrue(self.decision("in_use").protected)
         record_safety(
             self.store,
             self.product,
@@ -226,47 +201,6 @@ class LaneUsageTests(unittest.TestCase):
             expires_at=self.now + timedelta(minutes=5),
         )
         self.assertTrue(self.require())
-
-    def test_down_lane_keeps_known_use_protected_for_retirement_and_isolation(self) -> None:
-        from control_plane.connection_isolation_qualification import (
-            require_connection_isolation_lane,
-        )
-
-        profile = self.store.read_product_profile_record(self.product)
-        self.store.write_product_profile_record(
-            profile.model_copy(update={"production_use": "prelaunch"})
-        )
-        self.health()
-        record_safety(self.store, self.product, self.context, "testing", usage="unknown")
-        self.assertTrue(
-            require_disposable_lane(
-                self.store,
-                product=self.product,
-                context=self.context,
-                instance="testing",
-                retirement=True,
-                now=self.now,
-            )
-        )
-        self.assertTrue(
-            require_connection_isolation_lane(
-                self.store, product=self.product, context=self.context, instance="testing"
-            )
-        )
-        record_safety(self.store, self.product, self.context, "testing", usage="in_use")
-        with self.assertRaises(DisposableLaneSafetyUnknown):
-            require_disposable_lane(
-                self.store,
-                product=self.product,
-                context=self.context,
-                instance="testing",
-                retirement=True,
-                now=self.now,
-            )
-        with self.assertRaises(DisposableLaneSafetyUnknown):
-            require_connection_isolation_lane(
-                self.store, product=self.product, context=self.context, instance="testing"
-            )
 
     def test_provider_check_does_not_disqualify_failed_application_http_checks(self) -> None:
         self.health()
@@ -295,7 +229,7 @@ class LaneUsageTests(unittest.TestCase):
                 }
             )
         )
-        self.assertFalse(self.decision().protected)
+        self.assertTrue(self.down())
         profile = self.store.read_product_profile_record(self.product)
         self.store.write_product_profile_record(
             profile.model_copy(
@@ -315,10 +249,9 @@ class LaneUsageTests(unittest.TestCase):
                 }
             )
         )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
 
     def test_unavailable_monitor_evidence_refuses_without_raising(self) -> None:
-        unverified = self.decision()
         self.health()
         for failure in (
             KeyError("private-detail"),
@@ -332,65 +265,31 @@ class LaneUsageTests(unittest.TestCase):
                     self.store, "list_public_ingress_observation_records", side_effect=failure
                 ),
             ):
-                decision = self.decision()
-                self.assertTrue(decision.protected)
-                self.assertNotEqual(decision.reason, unverified.reason)
+                self.assertFalse(self.down())
 
-    def test_serving_positive_use_and_production_remain_protected(self) -> None:
-        self.health(status=200)
-        self.assertTrue(self.decision().protected)
-        self.assertFalse(self.decision("unknown").protected)
-        self.health(instance="prod")
-        self.assertTrue(self.decision(instance="prod").protected)
-        self.assertTrue(self.decision("unknown", instance="prod").protected)
-        self.assertFalse(self.decision("unused", instance="prod").protected)
+    def test_production_cannot_use_disposable_permission(self) -> None:
+        with self.assertRaisesRegex(DisposableLaneSafetyUnknown, "Production"):
+            require_disposable_lane(
+                self.store, product=self.product, context=self.context, instance="prod"
+            )
 
     def test_access_errors_do_not_prove_a_lane_unavailable_to_its_users(self) -> None:
         for status in (401, 403, 404):
             with self.subTest(status=status):
                 self.health(status=status)
-                self.assertTrue(self.decision().protected)
+                self.assertFalse(self.down())
 
     def test_stopped_odoo_runtime_and_consecutive_not_found_checks_qualify_repair(self) -> None:
         self.seed(_odoo_profile_payload_with_prod_lane("example-odoo"))
-        ids = self.health(status=404)
-        self.assertTrue(self.decision().protected)
-        for usage in ("unknown", "in_use"):
-            decision = self.decision(usage, runtime_stopped=True)
-            self.assertFalse(decision.protected)
-            self.assertEqual(set(decision.observation_ids), set(ids))
+        self.health(status=404)
+        self.assertFalse(self.down())
+        self.assertTrue(self.down(runtime_stopped=True))
         for status in (200, 401, 403):
             self.health(status=status)
-            self.assertTrue(self.decision(runtime_stopped=True).protected)
+            self.assertFalse(self.down(runtime_stopped=True))
         self.seed(_generic_site_profile_payload())
         self.health(status=404)
-        self.assertTrue(self.decision(runtime_stopped=True).protected)
-
-    def test_stopped_runtime_never_overrides_hold_or_production_or_stale_checks(self) -> None:
-        self.seed(_odoo_profile_payload_with_prod_lane("example-odoo"))
-        self.health(status=404)
-        self.now += timedelta(minutes=15)
-        self.assertTrue(self.decision(runtime_stopped=True).protected)
-        self.health(status=404, instance="prod")
-        self.assertTrue(self.decision(instance="prod", runtime_stopped=True).protected)
-        self.health(status=404)
-        target = self.store.read_dokploy_target_record(
-            context_name=self.context, instance_name="testing"
-        )
-        self.store.write_dokploy_target_record(
-            target.model_copy(
-                update={
-                    "policies": target.policies.model_copy(
-                        update={
-                            "staff_testing_hold": DokployTargetStaffTestingHold(
-                                reason="Staff testing is protected"
-                            )
-                        }
-                    )
-                }
-            )
-        )
-        self.assertTrue(self.decision(runtime_stopped=True).protected)
+        self.assertFalse(self.down(runtime_stopped=True))
 
     def test_adjacent_monitor_slots_qualify_despite_an_earlier_offset_in_the_later_slot(
         self,
@@ -409,7 +308,7 @@ class LaneUsageTests(unittest.TestCase):
         record_lane_health(
             self.store, self.product, self.context, self.now, observed_at=(earlier, later)
         )
-        self.assertFalse(self.decision().protected)
+        self.assertTrue(self.down())
 
     def test_incomplete_http_failure_is_not_verified_downtime(self) -> None:
         self.health()
@@ -424,14 +323,14 @@ class LaneUsageTests(unittest.TestCase):
                     }
                 )
             )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
 
     def test_new_success_cancels_the_down_qualification_immediately(self) -> None:
         self.health()
-        self.assertFalse(self.decision().protected)
+        self.assertTrue(self.down())
         self.now += timedelta(seconds=1)
         self.health(status=200)
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
 
     def test_foreign_url_or_single_failure_cannot_qualify_downtime(self) -> None:
         self.health()
@@ -445,7 +344,7 @@ class LaneUsageTests(unittest.TestCase):
                 }
             )
         )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
         self.health()
         for record in self.store.list_public_ingress_observation_records(product=self.product):
             self.store.write_public_ingress_observation_record(
@@ -455,13 +354,13 @@ class LaneUsageTests(unittest.TestCase):
                     }
                 )
             )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
 
     def test_missing_stale_single_probe_or_changed_recipient_cannot_qualify_down(self) -> None:
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
         self.health()
         self.now += timedelta(hours=1)
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
         self.health()
         target = self.store.read_dokploy_target_id_record(
             context_name=self.context, instance_name="testing"
@@ -474,7 +373,7 @@ class LaneUsageTests(unittest.TestCase):
                 }
             )
         )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
 
     def test_real_disposable_guard_allows_down_unknown_but_keeps_custody_and_isolation(
         self,
@@ -551,7 +450,7 @@ class LaneUsageTests(unittest.TestCase):
             self.store.write_public_ingress_observation_record(
                 record.model_copy(update={"targets": (probe, *record.targets[1:])})
             )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
 
     def test_private_serving_or_unresolved_endpoint_protects_a_publicly_down_lane(self) -> None:
         self.health()
@@ -574,7 +473,7 @@ class LaneUsageTests(unittest.TestCase):
                 }
             )
         )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
         self.store.write_private_health_endpoint_record(
             PrivateHealthEndpointRecord(
                 endpoint_key=private.private_endpoint_key,
@@ -586,7 +485,7 @@ class LaneUsageTests(unittest.TestCase):
             )
         )
         record_lane_health(self.store, self.product, self.context, self.now, configure=False)
-        self.assertFalse(self.decision().protected)
+        self.assertTrue(self.down())
         for record in self.store.list_public_ingress_observation_records(
             product=self.product, check_kind="private_http"
         ):
@@ -604,4 +503,4 @@ class LaneUsageTests(unittest.TestCase):
                     }
                 )
             )
-        self.assertTrue(self.decision().protected)
+        self.assertFalse(self.down())
