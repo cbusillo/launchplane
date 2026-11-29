@@ -462,9 +462,12 @@ class CandidateReleaseGuardTests(unittest.TestCase):
         store = Mock()
         target = store.read_dokploy_target_record.return_value
         target.policies.staff_testing_hold = Mock(purpose="staff_testing")
-        with self.assertRaisesRegex(TestingCandidateReleaseRefused, "lift it") as refusal:
+        from control_plane.testing_lane_hold import TESTING_HOLD_REFUSAL
+
+        with self.assertRaises(TestingCandidateReleaseRefused) as refusal:
             release.require_lane_releasable(store, failed_operation())
         self.assertEqual(refusal.exception.code, "testing_staff_hold")
+        self.assertEqual(str(refusal.exception), TESTING_HOLD_REFUSAL)
         target.policies.staff_testing_hold.purpose = "isolation_staging"
         release.require_lane_releasable(store, failed_operation())
         target.policies.staff_testing_hold = None
