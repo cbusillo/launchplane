@@ -125,10 +125,10 @@ from control_plane.testing_address_storage import effective_testing_route
 from control_plane.contracts.odoo_testing_source import NATIVE_TESTING_SOURCE_BOUND_CHECKPOINT
 from control_plane.provider_operations import (
     DurableProviderMutationAdapter,
+    ProviderEvidenceLease,
     DurableProviderOperationResult,
     ProviderMutationOutcome,
     ProviderObservation,
-    ProviderEvidenceLease,
     ProviderOperationLease,
     run_durable_provider_operation,
 )

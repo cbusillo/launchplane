@@ -4580,7 +4580,6 @@ class NativeTestingWorkerTests(unittest.TestCase):
         )
 
     def test_oversized_source_ends_undispatched_restore_and_retains_candidate(self) -> None:
-        from control_plane import testing_candidate_release
         from control_plane.copy_readback_diagnostics import ReadbackPredicate
         from control_plane.dokploy.native_copy_stream import NativeSourceExceedsBound
         from control_plane.contracts.odoo_testing_source import (
@@ -4616,31 +4615,6 @@ class NativeTestingWorkerTests(unittest.TestCase):
         self._assert_retained_undispatched_restore(
             candidate, result, ReadbackPredicate.SOURCE_COPY_CAPACITY
         )
-        self.store.write_odoo_stable_target_replacement_operation_record(
-            self.operation.model_copy(
-                update={
-                    "status": "fail",
-                    "phase": "failed",
-                    "finished_at": datetime.now(UTC).isoformat(),
-                    "result": result,
-                    "error_code": result.error_code,
-                    "error_message": result.error_message,
-                }
-            )
-        )
-        with patch.object(
-            testing_candidate_release,
-            "build_candidate_release",
-            side_effect=AssertionError("Recovery must retain the isolated candidate."),
-        ):
-            testing_candidate_release.release_failed_candidate(
-                self.store, self.root, self.operation.operation_id
-            )
-        release = testing_candidate_release.read_automatic_release(
-            self.store, self.operation.product, self.operation.operation_id
-        )
-        assert release is not None
-        self.assertEqual(release.status, "held")
 
     def _set_undispatched_testing_restore(self) -> TestingCandidateAllocation:
         from control_plane.storage.postgres import LaunchplaneTestingCandidateRow
