@@ -186,6 +186,32 @@ class ReleaseCompatibilityTests(unittest.TestCase):
         self.assertEqual(result.update_modules, ("site",))
         self.assertIn("changed_manifest_database_fields", result.reasons)
 
+    def test_unchanged_static_file_changing_database_use_requires_module_update(self) -> None:
+        path = "addons/site/static/cover.webp"
+        for before_kind, after_kind in (("database_data", "static"), ("static", "database_data")):
+            with self.subTest(before_kind=before_kind):
+                before = artifact("old", files=(file(path, before_kind),))
+                after = artifact("new", files=(file(path, after_kind),))
+                result = classify(before, after)
+                self.assertTrue(result.module_plan_complete)
+                self.assertEqual(result.classification, "database_changing")
+                self.assertEqual(result.update_modules, ("site",))
+
+    def test_static_inventory_transition_rejects_changed_bytes_ownership_or_invalid_path(
+        self,
+    ) -> None:
+        for path, module, digest in (
+            ("addons/site/static/cover.webp", "site", "b"),
+            ("addons/site/static/cover.webp", "base", "a"),
+            ("addons/site/data/cover.webp", "site", "a"),
+        ):
+            with self.subTest(path=path, module=module, digest=digest):
+                before = artifact("old", files=(file(path, "database_data"),))
+                after = artifact("new", files=(file(path, "static", module=module, digest=digest),))
+                result = classify(before, after)
+                self.assertFalse(result.module_plan_complete)
+                self.assertIn("conflicting_file_declarations", result.reasons)
+
     def test_db_changes_expand_only_reverse_dependents_and_preserve_noupdate(self) -> None:
         graph = (
             ReleaseModuleDeclaration(name="base"),

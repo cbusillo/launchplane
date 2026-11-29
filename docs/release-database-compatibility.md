@@ -124,6 +124,9 @@ Each file names a normalized relative `path`, content `sha256`, `kind`, optional
 
 No file may be omitted because it is hard to classify. Use `unknown` and retain
 its hash instead. Conflicting categories/module ownership remain conservative.
+An unchanged file in the same module can move between `static` and
+`database_data` as its use changes. This still requires updating that module.
+Both declarations must pass path checks and name the same file hash.
 The two complete declarations and their hashes are persisted in the immutable
 artifacts; the release records the full changed-file evidence and reasons.
 
