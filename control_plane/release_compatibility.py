@@ -255,8 +255,19 @@ def classify_release_database_compatibility(
                 if file.module:
                     changed_modules.add(file.module)
                 if left and right and (left.kind != right.kind or left.module != right.module):
-                    reasons.add("conflicting_file_declarations")
-                    complete = False
+                    if (
+                        left.sha256 == right.sha256
+                        and left.module == right.module
+                        and left.module
+                        and {left.kind, right.kind} == {"database_data", "static"}
+                        and not _kind_conflicts(left)
+                        and not _kind_conflicts(right)
+                    ):
+                        reasons.add("changed_database_data")
+                        update_roots.add(left.module)
+                    else:
+                        reasons.add("conflicting_file_declarations")
+                        complete = False
                 if _kind_conflicts(file):
                     reasons.add("conflicting_file_declarations")
                     complete = False
