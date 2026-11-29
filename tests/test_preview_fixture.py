@@ -980,7 +980,7 @@ class PreviewFixtureLaneTests(unittest.TestCase):
             self.assertEqual(observe.call_args.kwargs["mode"], "cancel-readback")
 
     def test_logical_protections_refuse_apply_without_blocking_read_qualification(self) -> None:
-        for protection in ("staff", "in_use", "only_copy", "shared", "separation_ready"):
+        for protection in ("staff", "only_copy", "shared", "separation_ready"):
             with self.subTest(protection=protection), self.preview() as (store, adapter, slot):
                 preview = store.read_preview_record(adapter.request.preview_id)
                 if protection == "staff":

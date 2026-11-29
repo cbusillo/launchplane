@@ -200,7 +200,6 @@ class ConnectionIsolationAuthorityTests(unittest.IsolatedAsyncioTestCase):
     async def test_recorded_protections_refuse_before_driver(self) -> None:
         with patch("control_plane.http_app.execute_odoo_post_deploy_result") as execute:
             for field, value in (
-                ("usage", "in_use"),
                 ("data", "only_copy"),
                 ("production_resources", "shared"),
                 ("production_resources", "separation_ready"),

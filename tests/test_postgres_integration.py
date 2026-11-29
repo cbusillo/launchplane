@@ -13156,9 +13156,6 @@ class RealPostgresApplicationTestingActivationTests(unittest.TestCase):
     def test_generic_publication_error_continues_original_forward(self) -> None:
         self.fixture.test_addressed_generic_publication_error_retries_forward_without_route_rewrite()
 
-    def test_staff_use_pauses_forward_until_reviewed_clear(self) -> None:
-        self.fixture.test_addressed_staff_use_pauses_then_original_key_publishes_without_inverse()
-
     def test_verified_public_failure_restores_original(self) -> None:
         self.fixture.test_verified_public_http_failure_restores_original_and_allows_successor()
 
@@ -13171,8 +13168,8 @@ class RealPostgresApplicationTestingActivationTests(unittest.TestCase):
     def test_proxy_restart_after_lost_inverse_preserves_original_child(self) -> None:
         self.fixture.test_proxy_restart_after_lost_inverse_reply_reuses_original_child()
 
-    def test_staff_use_pauses_persisted_inverse_until_reviewed_clear(self) -> None:
-        self.fixture.test_persisted_inverse_pauses_for_staff_use_then_restores_original()
+    def test_changed_original_pauses_persisted_inverse(self) -> None:
+        self.fixture.test_persisted_inverse_pauses_for_changed_original_then_restores_original()
 
     def test_route_restores_before_foreign_job_holds_negative_receipt(self) -> None:
         self.fixture.test_inverse_restores_before_unrelated_candidate_job_holds_negative_receipt()

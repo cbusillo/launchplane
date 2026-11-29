@@ -451,16 +451,14 @@ class UnrecordedPreviewRefreshTests(unittest.IsolatedAsyncioTestCase):
             "target",
             "inventory",
             "executor",
-            "in_use",
             "only_copy",
             "shared",
         ):
             with self.subTest(refusal=refusal):
                 self.prepare_fixture()
                 self.hold_original(expired=refusal != "grace")
-                if refusal in {"in_use", "only_copy", "shared"}:
+                if refusal in {"only_copy", "shared"}:
                     field = {
-                        "in_use": "usage",
                         "only_copy": "data",
                         "shared": "production_resources",
                     }[refusal]
@@ -604,7 +602,6 @@ class UnrecordedPreviewRefreshTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_recorded_protection_blocks_even_after_expiry(self) -> None:
         for field, value in (
-            ("usage", "in_use"),
             ("data", "only_copy"),
             ("production_resources", "shared"),
             ("production_resources", "separation_ready"),
