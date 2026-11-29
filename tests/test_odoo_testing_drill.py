@@ -1173,7 +1173,7 @@ class TestingDrillTests(TestingDrillScenario):
             ),
             (self.runtime,),
         )
-        record_safety(self.store, self.profile.product, self.context, "testing", usage="in_use")
+        record_safety(self.store, self.profile.product, self.context, "testing", data="only_copy")
         self.now += 2000
         with self.assertRaises(DrillSkipped):
             self.activate()

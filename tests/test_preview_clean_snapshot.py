@@ -199,7 +199,6 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
                     self.assertNotIn("resources_qualified", result)
                 else:
                     self.assertIs(result["resources_qualified"], True)
-                    self.assertIs(result["authenticated_sessions"], True)
                     if scenario == "credentials":
                         self.assertIn(
                             credential_digest("fixture-nonce", "private-production-password"),

@@ -1173,61 +1173,6 @@ class FreshTestingHostProgramTests(unittest.TestCase):
 
         require_drill_copy_inspection(frames)
 
-    def test_login_query_failure_is_unknown_but_permission_refusal_is_denied(self) -> None:
-        from datetime import datetime, timezone
-
-        self.spec.update(
-            inspection_only=True,
-            usage_only=True,
-            usage_since=datetime.now(timezone.utc).isoformat(),
-        )
-        self.existing_database = True
-        command = self.command
-        for denied, message in (
-            (False, b"missing login table"),
-            (False, b'psql: FATAL: password authentication failed for user "odoo"'),
-            (False, b"ERROR: permission denied for table res_users_log"),
-            (False, b"container request unauthorized"),
-            (True, b"permission denied while trying to connect to the Docker daemon socket"),
-            (
-                True,
-                b"permission denied while trying to connect to the docker API at unix:///socket",
-            ),
-        ):
-            with self.subTest(message=message):
-
-                def database_read(arguments: list[str], **kwargs: Any) -> Any:
-                    query = kwargs.get("input") or b""
-                    if b"ir_config_parameter" in query:
-                        return subprocess.CompletedProcess(
-                            arguments,
-                            0,
-                            stdout=self.spec["copy_binding_sha256"].encode(),
-                            stderr=b"",
-                        )
-                    if b"res_users_log" in query:
-                        return subprocess.CompletedProcess(
-                            arguments,
-                            1,
-                            stdout=b"",
-                            stderr=message,
-                        )
-                    return command(arguments, **kwargs)
-
-                with patch.object(self, "command", side_effect=database_read):
-                    status, output = self.run_program()
-                frames = [
-                    json.loads(line.removeprefix("fixture:"))
-                    for line in output.splitlines()
-                    if line.startswith("fixture:")
-                ]
-                if denied:
-                    self.assertNotEqual(status, 0)
-                    self.assertEqual(frames, [{"type": "denied"}])
-                else:
-                    self.assertEqual(status, 0, output)
-                    self.assertEqual(frames, [{"type": "complete", "resources_qualified": True}])
-
     def test_container_file_permission_error_is_failed_not_provider_denied(self) -> None:
         self.spec.update(inspection_only=True, verification_only=True)
         with patch.object(

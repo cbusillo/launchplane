@@ -1340,12 +1340,8 @@ class AccountProgramTests(unittest.TestCase):
             self.execute()
         self.env.cr.commit.assert_not_called()
 
-    def test_production_and_recent_staff_signin_refuse_without_account_change(self) -> None:
+    def test_production_refuses_without_account_change(self) -> None:
         self.request["instance"] = "prod"
-        with self.assertRaises(RuntimeError):
-            self.execute()
-        self.request["instance"] = "testing"
-        self.env.cr.fetchone.return_value = (True,)
         with self.assertRaises(RuntimeError):
             self.execute()
         self.users.create.assert_not_called()

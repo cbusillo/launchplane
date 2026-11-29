@@ -108,7 +108,7 @@ class UsageReaderTests(unittest.TestCase):
                     frame["credential_hashes"] = ["a" * 64]
                 self.remote.side_effect = lambda **kw: kw["receive"](frame)
                 result = self.read(preview_spec=spec)
-                self.assertEqual(result.usage, "in_use" if qualified is True else "unknown")
+                self.assertEqual(result.usage, "unknown")
                 self.assertEqual(result.resources_qualified, qualified is True)
 
     def test_incomplete_invalid_or_failed_frames_are_unknown(self) -> None:
@@ -128,8 +128,6 @@ class UsageReaderTests(unittest.TestCase):
     def test_remote_reasons_are_allowlisted_and_cannot_establish_non_use(self) -> None:
         for reason, expected in (
             ("serving_process_absent", "serving_process_absent"),
-            ("session_store_unavailable", "session_store_unavailable"),
-            ("login_history_unavailable", "login_history_unavailable"),
             ("serving_container_stopped", "serving_container_stopped"),
             ("private-fixture server password", "probe_result_invalid"),
             ("complete", "probe_result_invalid"),

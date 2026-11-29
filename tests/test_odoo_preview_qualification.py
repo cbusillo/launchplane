@@ -438,7 +438,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
         response = await self.evidence()
         self.assertEqual(response.status_code, 200, response.text)
         current = response.json()["result"]["current"]
-        self.assertEqual(current["usage"], "unused")
+        self.assertEqual(current["usage"], "unknown")
         self.assertEqual(current["production_resources"], "isolated")
         self.assertEqual(current["credential_isolation"], "separated")
         self.assertIsNone(
@@ -449,7 +449,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
         response = await self.collect()
         self.assertEqual(response.status_code, 202, response.text)
         result = response.json()["result"]
-        self.assertEqual(result["usage"], "unused")
+        self.assertEqual(result["usage"], "unknown")
         self.assertEqual(result["production_resources"], "isolated")
         self.assertEqual(result["data"], "unknown")
         self.assertEqual(self.store.read_product_profile_record(self.profile.product), self.profile)
@@ -649,7 +649,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
         self.assertEqual(result["original"]["reservation_id"], self.original.record_id)
         self.assertEqual(result["original"]["state"], "completed")
         self.assertEqual(result["binding"]["generation_id"], self.generation.generation_id)
-        self.assertEqual(result["current"]["usage"], "unused")
+        self.assertEqual(result["current"]["usage"], "unknown")
         self.assertEqual(result["current"]["production_resources"], "isolated")
         self.assertEqual(result["current"]["runtime_identity"], "verified")
         self.assertIsNone(

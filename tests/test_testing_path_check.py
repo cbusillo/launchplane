@@ -14,7 +14,6 @@ from control_plane.odoo_testing_restore import FRESH_TESTING_LOCAL_CREDENTIAL_KE
 from control_plane.odoo_walkthrough import WalkthroughPrerequisite
 from control_plane.testing_replacement_bootstrap import BootstrapPrerequisiteCode
 from control_plane.testing_replacement_resources import NativeTestingRebuildRequired
-from control_plane.odoo_testing_usage import OdooTestingUsage
 from control_plane.secrets import write_secret_value, LAUNCHPLANE_SECRET_MASTER_KEY_ENV_VAR
 from tests import test_testing_replacement_resources as resources
 from tests.support.http import request
@@ -26,12 +25,6 @@ class TestingPathCheckHttpTests(unittest.IsolatedAsyncioTestCase):
         self.store = self.fixture.store
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(
-            patch(
-                "control_plane.testing_initial_generation.read_odoo_testing_usage",
-                return_value=OdooTestingUsage(),
-            )
-        )
         self.stack.enter_context(
             patch.dict(
                 os.environ,
