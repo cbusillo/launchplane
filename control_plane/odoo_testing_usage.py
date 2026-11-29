@@ -54,6 +54,19 @@ ODOO_USAGE_PROBE_REASON_CODES = frozenset(
 ) | frozenset("resource_" + predicate.value for predicate in ReadbackPredicate)
 ODOO_USAGE_REASON_CODES = ODOO_USAGE_PROBE_REASON_CODES | frozenset(
     [
+        "database_cleanup_unavailable",
+        "database_connection_unavailable",
+        "database_driver_unavailable",
+        "generation_boundary_unavailable",
+        "generation_changed",
+        "login_history_unavailable",
+        "session_alias_unsupported",
+        "session_file_unavailable",
+        "session_file_unreadable",
+        "session_inventory_exceeds_bound",
+        "session_layout_unsupported",
+        "session_location_unavailable",
+        "session_store_unavailable",
         "complete",
         "diagnostics_unavailable",
         "diagnostics_unrecognized",
