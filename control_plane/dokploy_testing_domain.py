@@ -75,13 +75,10 @@ def require_first_testing_target_unprotected(
     except FileNotFoundError:
         target = None
     protection = recorded_lane_protection(target, evidence)
-    if (
-        evidence is not None
-        and evidence.current_usage() == "in_use"
-        or protection.only_copy
-        or protection.resources_protected
-    ):
+    if instance == "prod" and evidence is not None and evidence.current_usage() == "in_use":
         raise ValueError("Recorded use, data custody or resource sharing protects this lane.")
+    if protection.only_copy or protection.resources_protected:
+        raise ValueError("Recorded data custody or resource sharing protects this lane.")
     return evidence
 
 

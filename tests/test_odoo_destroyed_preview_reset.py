@@ -90,7 +90,6 @@ class DestroyedPreviewResetTests(unittest.IsolatedAsyncioTestCase):
 
     def test_destroyed_target_retains_protected_use_data_and_resources(self) -> None:
         for protection in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
             {"production_resources": "separation_ready"},

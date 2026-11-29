@@ -548,7 +548,6 @@ class TestingReplacementRecoveryTests(unittest.TestCase):
                 )
             )
             for changes in (
-                {"usage": "in_use"},
                 {"data": "only_copy"},
                 {"production_resources": "unknown"},
                 {"replaced_target_id": "invented-retained-target"},

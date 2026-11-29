@@ -40,7 +40,7 @@ from control_plane.odoo_testing_usage import (
     OdooTestingUsage,
     credential_digest,
     credential_candidates,
-    read_odoo_testing_usage,
+    inspect_odoo_lane_runtime,
 )
 from control_plane.preview_reservation_recovery import original_preview_intent
 from control_plane.preview_serving_evidence import PreviewServingEvidenceError
@@ -333,9 +333,9 @@ def read_odoo_preview_qualification(
         policy = integration_readback_policy(
             instance_name="preview", policies=DokployTargetPolicies(), workflow_mode="maintenance"
         )
-        checkpoint = "preview_usage_and_resources_unavailable"
+        checkpoint = "preview_resources_unavailable"
         credential_nonce = os.urandom(32).hex()
-        usage = read_odoo_testing_usage(
+        usage = inspect_odoo_lane_runtime(
             target=authority.target,
             target_id=authority.target_id,
             control_plane_root=root,
@@ -357,7 +357,7 @@ def read_odoo_preview_qualification(
                 "integration_program": INTEGRATION_READBACK_PROGRAM,
             },
         )
-        if usage.usage == "unknown" or not usage.resources_qualified:
+        if not usage.resources_qualified:
             raise PreviewQualificationMissing(
                 "preview_qualification_missing:" + usage.reason_code, usage=usage
             )

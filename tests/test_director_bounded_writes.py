@@ -309,7 +309,7 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
                 previous = disposable_lane_observation_sha256(
                     self.store.read_disposable_lane_safety(**scope)
                 )
-                record_safety(self.store, **scope, preview=self.preview, usage="in_use")
+                record_safety(self.store, **scope, preview=self.preview, data="only_copy")
                 protected = self.store.read_disposable_lane_safety(**scope)
                 with self.assertRaises(ValueError):
                     self.store.clear_reviewed_disposable_lane_safety(
@@ -541,11 +541,10 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
                 self.plan_id = f"protected-{operation}"
                 self.issue_preview()
                 for changes in (
-                    {"usage": "in_use"},
                     {"data": "only_copy"},
                     {"production_resources": "shared"},
                     {
-                        "usage": "in_use",
+                        "data": "only_copy",
                         "observed_at": datetime.now(timezone.utc) - timedelta(minutes=10),
                         "expires_at": datetime.now(timezone.utc) - timedelta(minutes=5),
                     },
@@ -598,7 +597,6 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
 
     async def test_new_recipient_preserves_destroyed_preview_protections(self) -> None:
         for protection in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):
@@ -653,7 +651,7 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
 
         def execute(**kwargs: Any) -> Any:
             kwargs["provider_effect_checkpoint"]("compose_create")
-            self.safety(usage="in_use")
+            self.safety(data="only_copy")
             kwargs["provider_effect_checkpoint"]("compose_update")
             self.fail("The second effect must not run")
 
@@ -676,7 +674,6 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
         self.store.write_preview_record(self.preview)
         self.issue_preview()
         for protection in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):
@@ -721,7 +718,7 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
 
                 def execute(**kwargs: Any) -> Any:
                     kwargs["provider_effect_checkpoint"]("fixture-first-effect")
-                    fixture.safety(usage="in_use")
+                    fixture.safety(data="only_copy")
                     kwargs["provider_effect_checkpoint"]("fixture-second-effect")
                     self.fail("The second effect must not run")
 
@@ -768,15 +765,15 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
         from sqlalchemy.exc import OperationalError
 
         @contextmanager
-        def held_by_staff() -> Iterator[None]:
-            self.safety(usage="in_use")
+        def protected_copy() -> Iterator[None]:
+            self.safety(data="only_copy")
             yield
 
         def execute(**kwargs: Any) -> Any:
             with kwargs["provider_mutation_guard"]():
                 self.fail("The first provider effect must not run")
 
-        for fault in (held_by_staff, OperationalError("fixture", {}, Exception("lock timeout"))):
+        for fault in (protected_copy, OperationalError("fixture", {}, Exception("lock timeout"))):
             self.store.clear_disposable_lane_safety(
                 self.profile.product, self.preview.context, "pr-42"
             )
@@ -822,13 +819,13 @@ class DirectorBoundedWritesTests(unittest.IsolatedAsyncioTestCase, DirectorBound
         self.assertEqual(result.status_code, 409, result.text)
         execute.assert_not_called()
 
-    async def test_usage_change_after_provider_preparation_stops_before_effect(self) -> None:
+    async def test_copy_protection_after_provider_preparation_stops_before_effect(self) -> None:
         self.safety()
 
         def execute(**kwargs: Any) -> Any:
-            self.safety(usage="in_use")
+            self.safety(data="only_copy")
             kwargs["provider_effect_checkpoint"]("fixture-first-effect")
-            self.fail("Changed usage must prevent the provider effect")
+            self.fail("New copy protection must prevent the provider effect")
 
         with patch("control_plane.http_app.execute_odoo_preview_apply_result", side_effect=execute):
             result = await self.preview_apply()

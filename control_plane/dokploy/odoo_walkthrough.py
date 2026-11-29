@@ -19,7 +19,6 @@ from control_plane.contracts.odoo_walkthrough import (
 )
 
 WALKTHROUGH_JOURNAL_DIRECTORY = "/tmp/launchplane-walkthrough"
-WALKTHROUGH_LOGIN_PATTERN = "^" + WALKTHROUGH_LOGIN_PREFIX + "([a-f0-9]{32})$"
 
 
 class TestingRead(StrEnum):
@@ -35,7 +34,6 @@ class TestingRead(StrEnum):
     COPY_CHANGED = "copy_changed"
     ISOLATION_REFUSED = "isolation_refused"
     TASK_ACCOUNT_CHANGED = "task_account_changed"
-    PROTECTED_SIGNIN = "protected_signin"
     DISPATCH_UNSETTLED = "dispatch_unsettled"
     UNAVAILABLE = "unavailable"
 
@@ -46,31 +44,8 @@ _PROBE_READS = (
     TestingRead.COPY_CHANGED,
     TestingRead.ISOLATION_REFUSED,
     TestingRead.TASK_ACCOUNT_CHANGED,
-    TestingRead.PROTECTED_SIGNIN,
     TestingRead.DISPATCH_UNSETTLED,
 )
-
-# Only a matching native task marker on this exact copy can exempt a sign-in.
-# A reserved-looking login without that witness remains protected staff usage.
-OTHER_TESTING_SIGNINS_SQL = """
-WITH task_markers AS MATERIALIZED (
-    SELECT key, value::jsonb AS data FROM ir_config_parameter WHERE starts_with(key,%s)
-)
-SELECT EXISTS (
-    SELECT 1 FROM res_users_log history
-    WHERE history.create_date >= %s::timestamptz AT TIME ZONE 'UTC'
-    AND NOT EXISTS (
-        SELECT 1 FROM res_users account JOIN task_markers marker
-        ON marker.key = %s || substring(account.login FROM %s)
-        WHERE account.id = history.create_uid AND account.id > 2
-        AND account.login ~ %s
-        AND marker.data->>'account_id' = account.id::text
-        AND marker.data->>'copy_binding' = %s
-        AND ((marker.data->>'state' = %s AND account.active)
-          OR (marker.data->>'state' = %s AND NOT account.active))
-    )
-)
-"""
 
 
 def testing_account_command(
@@ -110,23 +85,14 @@ def testing_account_dispatch_finished(
     )
 
 
-def testing_task_unused(
+def read_testing_task_account(
     *, host: str, token: str, server_id: str, intent: dict[str, object]
-) -> bool:
-    return (
-        read_testing_task_usage(host=host, token=token, server_id=server_id, intent=intent)
-        is TestingRead.CLEAR
-    )
-
-
-def read_testing_task_usage(
-    *, host: str, token: str, server_id: str, intent: dict[str, object], require_task: bool = True
 ) -> TestingRead:
     return _testing_read(
         host=host,
         token=token,
         server_id=server_id,
-        payload={**intent, "mode": "usage" if require_task else "lane_usage"},
+        payload={**intent, "mode": "task_account"},
     )
 
 
@@ -198,7 +164,7 @@ try:
                 cursor.execute('SELECT value FROM ir_config_parameter WHERE key=%s',('__LP_COPY_WITNESS__',))
                 row=cursor.fetchone()
                 if (row[0] if row else '')!=spec.get('copy_witness',spec['copy_binding']): raise Refused('copy_changed')
-            if spec['mode'] in ('usage','lane_usage','isolation','account_presence') and connection_isolation(cursor, apply=False):
+            if spec['mode'] in ('task_account','isolation','account_presence') and connection_isolation(cursor, apply=False):
                 raise Refused('isolation_refused')
             if spec['mode']=='quiescence':
                 cursor.execute('SELECT pg_try_advisory_xact_lock(hashtextextended(%s,0))',(__TASK_LOCK_PREFIX__+spec['binding'],))
@@ -212,21 +178,15 @@ try:
                 present=cursor.fetchone()[0]
                 if present is False: raise Refused('task_account_changed')
                 if present is not True: raise RuntimeError('Unreadable account existence')
-            elif spec['mode'] in ('usage','lane_usage'):
-                if spec['mode']=='usage':
-                    cursor.execute('SELECT value FROM ir_config_parameter WHERE key=%s',(__TASK_MARKER_PREFIX__+spec['task_id'],))
-                    row=cursor.fetchone()
-                    marker=json.loads(row[0]) if row else {}
-                    uid=marker.get('account_id')
-                    if marker.get('binding')!=spec['binding'] or marker.get('state')!=__TASK_ACTIVE_STATE__ or type(uid)is not int or uid<=2:
-                        raise Refused('task_account_changed')
-                    cursor.execute('SELECT login,active FROM res_users WHERE id=%s',(uid,))
-                    if cursor.fetchone()!=(__TASK_LOGIN_PREFIX__+spec['task_id'],True): raise Refused('task_account_changed')
-                if spec['identity']['environment_kind']!='preview':
-                    cursor.execute(__USAGE_QUERY__,(__TASK_MARKER_PREFIX__,spec['usage_since'],__TASK_MARKER_PREFIX__,__LOGIN_PATTERN__,__LOGIN_PATTERN__,spec['copy_binding'],__TASK_ACTIVE_STATE__,__TASK_CLOSED_STATE__))
-                    used=cursor.fetchone()[0]
-                    if used is True: raise Refused('protected_signin')
-                    if used is not False: raise RuntimeError('Unreadable sign-in history')
+            elif spec['mode']=='task_account':
+                cursor.execute('SELECT value FROM ir_config_parameter WHERE key=%s',(__TASK_MARKER_PREFIX__+spec['task_id'],))
+                row=cursor.fetchone()
+                marker=json.loads(row[0]) if row else {}
+                uid=marker.get('account_id')
+                if marker.get('binding')!=spec['binding'] or marker.get('state')!=__TASK_ACTIVE_STATE__ or type(uid)is not int or uid<=2:
+                    raise Refused('task_account_changed')
+                cursor.execute('SELECT login,active FROM res_users WHERE id=%s',(uid,))
+                if cursor.fetchone()!=(__TASK_LOGIN_PREFIX__+spec['task_id'],True): raise Refused('task_account_changed')
             else: raise RuntimeError('Unsupported read')
     except Refused as refusal:
         reason=refusal.args[0]
@@ -240,8 +200,6 @@ finally:
     .replace("__TASK_LOGIN_PREFIX__", repr(WALKTHROUGH_LOGIN_PREFIX))
     .replace("__TASK_ACTIVE_STATE__", repr(WALKTHROUGH_ACTIVE_STATE))
     .replace("__TASK_CLOSED_STATE__", repr(WALKTHROUGH_CLOSED_STATE))
-    .replace("__LOGIN_PATTERN__", repr(WALKTHROUGH_LOGIN_PATTERN))
-    .replace("__USAGE_QUERY__", repr(OTHER_TESTING_SIGNINS_SQL))
 )
 
 
@@ -271,7 +229,7 @@ try:
             pass
     if reason=='clear':
         pass
-    elif spec.get('mode') in ('usage','lane_usage','isolation','account_presence') or ('dispatch_deadline' in spec and time.time()>spec['dispatch_deadline']):
+    elif spec.get('mode') in ('task_account','isolation','account_presence') or ('dispatch_deadline' in spec and time.time()>spec['dispatch_deadline']):
         def docker(*args,data=None):
             result=subprocess.run(['docker',*args],input=data,capture_output=True,timeout=15)
             if result.returncode: raise RuntimeError('Testing read unavailable')
@@ -406,10 +364,6 @@ if marker and request['operation']=='provision' and marker['groups']!=sorted(req
     raise RuntimeError('Testing task group request changed')
 if not marker and not readonly and users.search_count([('login','=',login)]):
     raise RuntimeError('Existing login cannot be adopted')
-if request['operation']!='cleanup' and not preview:
-    env.cr.execute(__USAGE_QUERY__,(__TASK_MARKER_PREFIX__,request['usage_since'],__TASK_MARKER_PREFIX__,__LOGIN_PATTERN__,__LOGIN_PATTERN__,request['copy_binding'],__TASK_ACTIVE_STATE__,__TASK_CLOSED_STATE__))
-    if env.cr.fetchone()[0]:
-        raise RuntimeError('Testing lane has other recent successful sign-ins')
 if request['operation']=='provision':
     if readonly:
         user.write({'password':request['password'],'active':True})
@@ -449,8 +403,6 @@ with os.fdopen(os.open(request['result_file'],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0
     .replace("__TASK_LOCK_PREFIX__", repr(WALKTHROUGH_LOCK_PREFIX))
     .replace("__TASK_ACTIVE_STATE__", repr(WALKTHROUGH_ACTIVE_STATE))
     .replace("__TASK_CLOSED_STATE__", repr(WALKTHROUGH_CLOSED_STATE))
-    .replace("__LOGIN_PATTERN__", repr(WALKTHROUGH_LOGIN_PATTERN))
-    .replace("__USAGE_QUERY__", repr(OTHER_TESTING_SIGNINS_SQL))
     .replace("__FORBIDDEN_GROUPS__", repr(WALKTHROUGH_FORBIDDEN_GROUPS))
     .replace("__READONLY_GROUP__", repr(WALKTHROUGH_READONLY_GROUP))
 )

@@ -21,7 +21,6 @@ class CollectedDisposableLaneFacts:
     usage_evidence: str = ""
     usage_actor: str = ""
     usage_since: datetime | None = None
-    usage_valid_until: datetime | None = None
     data_evidence: str = ""
     isolation_evidence: str = ""
 
@@ -33,7 +32,7 @@ class CollectedDisposableLaneFacts:
             "usage_evidence": self.usage_evidence,
             "usage_actor": self.usage_actor,
             "usage_since": self.usage_since,
-            "usage_valid_until": self.usage_valid_until,
+            "usage_valid_until": None,
             "data_evidence": self.data_evidence,
             "isolation_evidence": self.isolation_evidence,
         }
@@ -82,16 +81,13 @@ def collect_disposable_lane_facts(
     usage = odoo_usage or OdooTestingUsage()
     return CollectedDisposableLaneFacts(
         usage="in_use" if held else usage.usage,
-        usage_actor=hold.recorded_by if held and hold is not None else ", ".join(usage.actors),
-        usage_since=_hold_since(hold.recorded_at) if held and hold is not None else usage.since,
-        usage_valid_until=usage.valid_until if not held else None,
+        usage_actor=hold.recorded_by if held and hold is not None else "",
+        usage_since=_hold_since(hold.recorded_at) if held and hold is not None else None,
         usage_evidence=(
             f"service:staff-testing-hold:{binding_sha256}"
             if held
             else f"service:odoo-testing-never-served:{usage.proof_sha256}"
             if usage.usage == "unused" and usage.reason_code == "never_served"
-            else f"service:odoo-testing-usage:{binding_sha256}"
-            if usage.usage != "unknown"
             else ""
         ),
         production_resources="shared" if shared_sources else "unknown",
@@ -105,7 +101,7 @@ def collect_disposable_lane_facts(
 
 def disposable_collection_coverage() -> dict[str, str]:
     return {
-        "usage": "staff_testing_hold; odoo_recent_logins_and_authenticated_session_files; serving_preview_generation; durable_never_served_testing_generation",
+        "usage": "staff_testing_hold; durable_never_served_testing_generation",
         "data": "qualified_resettable_odoo_generation; retained_compose_activation_and_current_physical_inspection; other_custody_unavailable",
         "production_resources": "qualified_odoo_receiver_inspection; serving_preview_runtime_and_production_comparison; retained_compose_current_mounts_ports_credentials; same_kind_production_target_alias",
         "historical_generations": "not_current_executor_evidence",
@@ -117,7 +113,6 @@ def collect_testing_resource_facts(
     *,
     product: str,
     context: str,
-    now: datetime,
     root: Path | None = None,
     trace_id: str = "",
 ) -> dict[str, str] | None:
@@ -128,7 +123,7 @@ def collect_testing_resource_facts(
         require_distinct_testing_credentials,
         generation_binding,
     )
-    from control_plane.odoo_testing_drill_usage import read_drill_recent_signins
+    from control_plane.odoo_testing_drill_usage import inspect_drill_testing_copy
     from control_plane.storage.postgres import PostgresRecordStore
 
     if not isinstance(store, PostgresRecordStore):
@@ -158,11 +153,7 @@ def collect_testing_resource_facts(
         )
         if generation is None or not generation.completed_at:
             return None
-        if (
-            read_drill_recent_signins(store, generation, now.timestamp(), usage_required=False)
-            is not None
-        ):
-            return {}
+        inspect_drill_testing_copy(store, generation)
         reference = "service:testing-resource-inspection:" + generation_binding(generation)
         return {
             "data": "reproducible",
@@ -186,14 +177,6 @@ def merge_collected_safety(
 ) -> DisposableLaneSafety:
     """Keep protection and independent fresh proofs; collection never renews them."""
     changes: dict[str, object] = {}
-    if previous.current_usage(collected.observed_at) == "in_use" and collected.usage == "unknown":
-        changes.update(
-            usage="in_use",
-            usage_evidence=previous.usage_evidence,
-            usage_actor=previous.usage_actor,
-            usage_since=previous.usage_since,
-            usage_valid_until=previous.usage_valid_until,
-        )
     if previous.data == "only_copy":
         changes.update(data="only_copy", data_evidence=previous.data_evidence)
     if previous.production_resources in {"shared", "separation_ready"}:

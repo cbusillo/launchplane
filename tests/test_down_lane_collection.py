@@ -1,6 +1,6 @@
 """Real collection and repair admission; provider IO uses the fixed receiver fixture."""
 
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -99,7 +99,7 @@ class DownLaneCollectionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.usage_reader = self.enterContext(
             patch(
-                "control_plane.http_app.read_odoo_testing_usage",
+                "control_plane.http_app.inspect_odoo_lane_runtime",
                 return_value=OdooTestingUsage(reason_code="web_configuration_unavailable"),
             )
         )
@@ -210,40 +210,6 @@ class DownLaneCollectionTests(unittest.IsolatedAsyncioTestCase):
             mode="collect", expected_binding_sha256=inspected.json()["result"]["binding_sha256"]
         )
 
-    async def test_expired_positive_usage_is_retained_but_does_not_block_fresh_down_repair(
-        self,
-    ) -> None:
-        self.usage_reader.return_value = OdooTestingUsage("in_use", True, True, "complete")
-        first = await self.collect()
-        self.assertEqual(first.status_code, 202, first.text)
-        before = self.store.read_disposable_lane_safety(self.product, self.context, "testing")
-        assert before is not None
-        self.store.write_disposable_lane_safety(
-            before.model_copy(
-                update={
-                    "observed_at": before.observed_at - timedelta(hours=1),
-                    "expires_at": before.expires_at - timedelta(hours=1),
-                }
-            )
-        )
-        self.usage_reader.return_value = OdooTestingUsage(
-            reason_code="web_configuration_unavailable"
-        )
-        current = await self.collect()
-        self.assertEqual(current.status_code, 202, current.text)
-        self.assertTrue(current.json()["result"]["historical_usage_retained"])
-        safety = self.store.read_disposable_lane_safety(self.product, self.context, "testing")
-        assert safety is not None
-        self.assertEqual(
-            (safety.usage, safety.usage_evidence), (before.usage, before.usage_evidence)
-        )
-        self.assertEqual(
-            require_disposable_lane(
-                self.store, product=self.product, context=self.context, instance="testing"
-            ),
-            safety.binding_sha256,
-        )
-
     async def test_needed_copy_protects_and_failed_inspection_remains_unknown(self) -> None:
         first = await self.collect()
         self.assertEqual(first.status_code, 202, first.text)
@@ -312,23 +278,3 @@ class DownLaneCollectionTests(unittest.IsolatedAsyncioTestCase):
                     require_disposable_lane(
                         self.store, product=self.product, context=self.context, instance="testing"
                     )
-
-    async def test_positive_usage_reads_are_distinct_but_retained_history_stays_stable(
-        self,
-    ) -> None:
-        self.usage_reader.return_value = OdooTestingUsage("in_use", True, True, "complete")
-        first = await self.collect()
-        second = await self.collect()
-        self.assertEqual(first.status_code, 202, first.text)
-        self.assertEqual(second.status_code, 202, second.text)
-        self.assertNotEqual(
-            first.json()["result"]["usage_evidence"], second.json()["result"]["usage_evidence"]
-        )
-        self.usage_reader.return_value = OdooTestingUsage(
-            reason_code="web_configuration_unavailable"
-        )
-        retained = await self.collect()
-        self.assertEqual(retained.status_code, 202, retained.text)
-        self.assertEqual(
-            retained.json()["result"]["usage_evidence"], second.json()["result"]["usage_evidence"]
-        )

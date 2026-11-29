@@ -107,9 +107,7 @@ def register_testing_replacement_resource_routes(
                         lambda: require_initial_bootstrap_prerequisites(record_store, product, body)
                     )
                     checkpoint = InitialTestingPrerequisiteCode.USAGE_UNVERIFIED
-                    await run_in_worker_thread(
-                        lambda: require_initial_usage(root, record_store, product, body)
-                    )
+                    await run_in_worker_thread(lambda: require_initial_usage(record_store, body))
             except DurableOperationAuthorizationDeniedError:
                 refuse(
                     403,

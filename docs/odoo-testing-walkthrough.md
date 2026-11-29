@@ -49,8 +49,7 @@ generic refusal, first check identity, copy and isolation through their supporte
 readbacks; do not assume isolation is the cause. If a lane loses isolation, use
 the supported
 [connection-isolation repair and readback](operations.md#repair-copied-carrier-and-customer-sms-connections)
-before retrying cleanup. That repair refuses under a staff hold or protected
-use; resolve that protection through its supported path before repair. Until
+before retrying cleanup. That repair refuses under a staff hold; lift it through its supported path before repair. Until
 isolation passes, the account remains active and its native sessions are not
 revoked by the service consumption deadline. Outcome reconciliation remains
 read-only and does not require passing isolation to observe an already
@@ -70,7 +69,7 @@ new record, account, policy change or alternate identity:
 | `testing_task_generation_missing` | Neither a qualified native empty publication nor a current fresh testing generation was returned. Healthy alone cannot supply copy custody. |
 | `testing_task_generation_incomplete` | The current qualified generation has no completion record. Follow its original supported operation and retain any unknown outcome. |
 | `testing_task_generation_unverified` | Generation qualification could not read or verify queue receipt, target, credential separation, resource allocation, use/route hold or exclusive ownership. This code alone does not identify which subcheck failed. |
-| `testing_task_use_protected` | Staff hold or recorded use, only-copy custody or shared resources protect the lane, or that protection could not be read. Read existing hold and safety evidence. |
+| `testing_task_use_protected` | Staff hold, only-copy custody or shared resources protect the lane, or that protection could not be read. Read existing hold and safety evidence. |
 | `testing_task_physical_copy_unverified` | Fixed host inspection could not qualify the exact copy, storage, network, image or login-history read. Preserve the copy and inspect the original operation. |
 | `runner_running` | `blocked` means the selected physical-copy script runner was observed stopped; `unknown` means its state could not be read. Inspect its lifecycle and logs before a separately authorized runtime recovery; no SQL or sign-in verdict was observed. |
 | `cleanup_database_present` | The task cleanup database was observed missing. Preserve the original task, generation and operation evidence before reconciling its custody. |
@@ -79,12 +78,11 @@ new record, account, policy change or alternate identity:
 | `testing_task_runtime_unavailable` | The current provider runtime or recipient could not be verified. Compare recorded and observed testing identity. |
 | `testing_task_origin_unverified` | The recorded HTTPS origin could not be verified on the selected testing target. Read its route/domain evidence. |
 | `testing_task_database_unverified` | Recorded and running testing database names are missing, unreadable or disagree. Read configuration metadata without credential values. |
-| `testing_task_isolation_or_usage_unverified` | The fixed native isolation and protected sign-in read returned no usable evidence: transport, runner, database or receipt was unavailable or invalid. Nothing negative was observed. Repeat the inert dry run or read-only path check; do not repair. |
+| `testing_task_isolation_or_usage_unverified` | The fixed native isolation read returned no usable evidence: transport, runner, database or receipt was unavailable or invalid. Nothing negative was observed. Repeat the inert dry run or read-only path check; do not repair. |
 | `testing_task_runner_unselected` | The native read observed zero or several script runners for the testing project. Verify the running testing target. |
 | `testing_task_runner_changed` | The native read observed a runner whose identity, image, instance or database differs from the selected runtime. Compare recorded and observed testing identity. |
 | `testing_task_copy_witness_changed` | The running database does not carry this generation's copy witness. Preserve the copy and inspect its original operation. |
 | `testing_task_isolation_refused` | The native connection-isolation readback refused on the running copy. Use the supported isolation repair and readback; protected-use rules still apply. |
-| `testing_task_protected_signin_observed` | A successful sign-in since preparation, by anyone except a natively witnessed task account on this copy, was observed. Preserve that use; do not clear history. |
 | `testing_task_account_changed` | The fixed read-only preview identity shell is absent or changed. Apply the image-owned fixture before provisioning or running. Cleanup remains available. |
 | `testing_task_credential_custody_unavailable` | Task secret metadata is unreadable, closed, expired or missing for a browser run. Follow this task's supported lifecycle; do not read or replace passwords. |
 
@@ -105,14 +103,10 @@ positives even when the legacy generation row is missing.
 
 Each checkpoint code identifies the checkpoint that could not complete, including
 unreadable dependencies or unexpected failures inside that checkpoint. It
-does not establish a specific bad record or defect. The isolation and
-protected sign-in read is the exception: it names the first negative
-predicate it observed, checked in the order runner, copy witness, isolation,
-sign-ins, and leaves later predicates unread. The read-only provision path
-check described under [Cleanup, interruption and maintenance](#cleanup-interruption-and-maintenance)
-reports that step `blocked` with the observed code, or `unknown` with
-`testing_task_isolation_or_usage_unverified` when the read was unavailable. Both refuse every account, browser and
-cleanup operation. Planning failures outside
+does not establish a specific bad record or defect. The native read checks the
+runner, copy witness and isolation. The read-only provision path check reports
+an observed refusal as `blocked` or unavailable evidence as `unknown`.
+Planning failures outside
 these classified checkpoint reads still return `testing_task_refused`. Older
 service images return that generic code for every checkpoint; an old trace
 cannot retrospectively prove a specific prerequisite. After normal delivery
@@ -127,21 +121,13 @@ The lane must have a qualified native empty publication or a completed fresh
 Odoo testing generation, with independent credentials, storage and networks.
 An empty publication uses its existing bootstrap witness for task custody and
 requires the native database's restore witness to be absent. It creates no
-restore policy or generation record. Sign-in protection covers the full period
-since candidate allocation. Native publications' current generated local credential versions,
-physical receiver and native connection isolation still have to qualify.
-Native publications verify their managed lane route through the existing inert
-route planner; legacy copies retain their Compose-domain check.
-The service checks current
-product ownership, target aliases, HTTPS origin, exact runtime/image, copy
-witness, real host isolation, staff hold and protected usage/custody. No other
-stable lane may use the testing origin. Recent successful sign-ins by anyone
-except natively witnessed task accounts on this exact copy refuse provisioning
-and browser work. A closed task's history does not prevent the next task;
-reserved-looking logins without a matching account/copy marker remain protected.
-copied login history before preparation is excluded. An unreadable check
-refuses. Launchplane consumes a task credential for at most four hours;
-this does not expire the native Odoo account. Cleanup is required to revoke it,
+restore policy or generation record. The current generated credential versions,
+physical receiver, connection isolation and managed route must qualify.
+The service verifies product ownership, target aliases, HTTPS origin, exact
+runtime and image, copy witness, real host isolation, staff hold and custody.
+It separately verifies task account ownership before browser work. Launchplane
+consumes a task credential for at most four hours. This
+does not expire the native Odoo account. Cleanup is required to revoke it,
 and may run after the service consumption deadline once its current copy and
 isolation prerequisites pass.
 An existing staff login can never be adopted or reset.
@@ -258,7 +244,7 @@ they cannot be used to provision the same task again. Use a new task ID.
 Business records created by a walkthrough remain TEST-marked and are removed
 under that product's supported testing-data procedure; cleanup does not erase
 the walkthrough's business evidence or staff data.
-Cleanup may revoke its own account while a staff hold or recent staff sign-in
+Cleanup may revoke its own account while a staff hold
 protects the lane only if current connection isolation still passes. Its separate
 read-only physical qualification still requires
 the original current copy, isolated resources and exact runtime. It never lifts
@@ -318,7 +304,7 @@ The provision intent reports the walkthrough's own prerequisites. Other testing
 checks retain automatic-deploy history; a historical automatic-deploy failure
 does not qualify or refuse the current walkthrough. Once current copy custody
 qualifies, provision does not demand legacy restore preparation. No clear
-checkpoint replaces the remaining physical, isolation, sign-in or task reads.
+checkpoint replaces the remaining physical, isolation or task reads.
 
 ## Read-only product identities
 
@@ -342,8 +328,7 @@ active serving identity. On the same administrator transports, it uses existing 
 uses the existing `odoo_testing_walkthrough.plan` read action. Neither adds a
 grant or expands testing-only execution rules. Planning checks the selected runtime,
 database isolation and presence of the fixed login through native read-only queries;
-it executes no product fixture or schedule. Provisioning retains fixture protected-use and exclusive target-ownership
-checks, including the preview's protected-use facts. A coordinated activation
+it executes no product fixture or schedule. Provisioning retains fixture hold and exclusive target-ownership checks. A coordinated activation
 window is required when a Client is using it. Cleanup can revoke its own account under a hold, while keeping current
 runtime, unique target ownership and production-separation checks. Browser work retains
 current identity and isolation checks. The preview uses its existing execution

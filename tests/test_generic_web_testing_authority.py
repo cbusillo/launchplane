@@ -331,7 +331,6 @@ class GenericWebTestingAuthorityTests(unittest.TestCase):
 
     def test_protective_facts_refuse_before_execution(self) -> None:
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):

@@ -435,14 +435,8 @@ def _require_preview_preservation_protection(
             + tracked_target.policies.staff_testing_hold.reason
         )
     protection = recorded_lane_protection(tracked_target, report, preview)
-    if (
-        report is not None
-        and report.current_usage() == "in_use"
-        or protection.only_copy
-        and not serving_recipient
-        or protection.resources_protected
-    ):
-        raise ValueError("Original preview preservation has a protected use or resource.")
+    if protection.only_copy and not serving_recipient or protection.resources_protected:
+        raise ValueError("Original preview preservation has protected data or resources.")
 
     return original, old
 
@@ -595,8 +589,8 @@ def run_preview_preservation(
             qualification = read_odoo_preview_qualification(
                 store, preview=preview, root=control_plane_root
             )
-            if qualification.usage.usage != "unused" or not qualification.usage.resources_qualified:
-                raise ValueError("Recorded preservation requires an unused isolated preview.")
+            if not qualification.usage.resources_qualified:
+                raise ValueError("Recorded preservation requires an isolated preview.")
         if current_source is not None:
             with mutation_guard() if mutation_guard else nullcontext():
                 check()

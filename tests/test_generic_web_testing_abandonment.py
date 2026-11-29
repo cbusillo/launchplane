@@ -1018,7 +1018,6 @@ class GenericWebTestingAbandonmentTests(unittest.TestCase):
 
     def test_expired_protective_reports_still_refuse_an_abandonment_plan(self) -> None:
         for facts in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
             {"production_resources": "separation_ready"},

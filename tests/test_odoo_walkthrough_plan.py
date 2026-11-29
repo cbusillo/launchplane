@@ -202,7 +202,7 @@ class WalkthroughPlanTests(unittest.TestCase):
             )
         )
         self.usage = self.stack.enter_context(
-            patch("control_plane.odoo_walkthrough.read_drill_recent_signins", return_value=False)
+            patch("control_plane.odoo_walkthrough.inspect_drill_testing_copy", return_value=False)
         )
         # The isolation-or-usage read runs the shipped host and database programs.
         journal = TemporaryDirectory()
@@ -385,30 +385,9 @@ class WalkthroughPlanTests(unittest.TestCase):
         self.store.read_disposable_resource_preparation.assert_not_called()
         self.store.read_fresh_odoo_testing_generation.assert_not_called()
 
-    def test_path_check_projects_observed_native_refusal_apart_from_unavailable_read(
-        self,
-    ) -> None:
-        def native_step() -> tuple[str, str, str]:
-            step = next(
-                step
-                for step in self.provision_path_check()
-                if step.step_id == WalkthroughPrerequisite.ISOLATION_OR_USAGE.value
-            )
-            return step.state, step.code, step.fix
-
-        self.host.connection.used = True
-        self.assertEqual(
-            native_step(), ("blocked", WalkthroughPrerequisite.PROTECTED_SIGNIN.value, "by_hand")
-        )
-        self.host.connection.used = False
-        self.host.connection.isolation_readable = False
-        self.assertEqual(
-            native_step(), ("unknown", WalkthroughPrerequisite.ISOLATION_OR_USAGE.value, "wait")
-        )
-
     def test_preflight_transient_runtime_and_history_reads_remain_unknown(self) -> None:
         from control_plane.odoo_runtime_reads import OdooRuntimeReadError
-        from control_plane.odoo_testing_drill_usage import DrillUsageUnreadable
+        from control_plane.odoo_testing_drill_usage import DrillCopyInspectionUnreadable
 
         for dependency, error, checkpoint in (
             (
@@ -418,7 +397,7 @@ class WalkthroughPlanTests(unittest.TestCase):
             ),
             (
                 self.usage,
-                DrillUsageUnreadable("private history"),
+                DrillCopyInspectionUnreadable("private history"),
                 WalkthroughPrerequisite.PHYSICAL_COPY,
             ),
         ):
@@ -535,12 +514,6 @@ class WalkthroughPlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.plan("run")
 
-    def test_initial_provision_plan_refuses_recent_signins_before_any_account_exists(self) -> None:
-        self.host.connection.used = True
-        with self.assertRaises(WalkthroughPrerequisiteError) as caught:
-            self.plan()
-        self.assertEqual(caught.exception.code, WalkthroughPrerequisite.PROTECTED_SIGNIN)
-
     def isolation_or_usage(
         self, request: OdooWalkthroughRequest | None = None
     ) -> tuple[WalkthroughPrerequisite | ReadbackPredicate, str]:
@@ -595,9 +568,6 @@ class WalkthroughPlanTests(unittest.TestCase):
         )
         host, connection = self.host, self.host.connection
 
-        def protected_signin() -> None:
-            connection.used = True
-
         def isolation() -> None:
             connection.database.execute("UPDATE iap_account SET account_token = 'live-fixture-key'")
 
@@ -611,7 +581,6 @@ class WalkthroughPlanTests(unittest.TestCase):
             host.environment["ODOO_DB_NAME"] = "another-database"
 
         for change, expected in (
-            (protected_signin, WalkthroughPrerequisite.PROTECTED_SIGNIN),
             (isolation, WalkthroughPrerequisite.ISOLATION_REFUSED),
             (copy, WalkthroughPrerequisite.COPY_WITNESS_CHANGED),
             (runner_count, WalkthroughPrerequisite.RUNNER_UNSELECTED),
@@ -633,13 +602,6 @@ class WalkthroughPlanTests(unittest.TestCase):
                 with self.assertRaises(WalkthroughPrerequisiteError) as caught:
                     self.plan()
                 self.assertEqual(caught.exception.code, expected)
-
-    def test_prior_task_signins_do_not_refuse_a_new_task_when_native_witnesses_qualify(
-        self,
-    ) -> None:
-        self.usage.return_value = True
-        self.plan()
-        self.assertEqual(self.native.call_args.kwargs["payload"]["mode"], "lane_usage")
 
     def test_cleanup_still_qualifies_physical_copy_but_does_not_require_unused_lane(self) -> None:
         self.store.find_secret_record.return_value = self.secret(
@@ -785,7 +747,6 @@ class PublishedWalkthroughPlanTests(unittest.TestCase):
     def test_native_empty_publication_reaches_physical_route_and_sql_qualification(self) -> None:
         plan = self.plan()
         self.assertEqual(plan.copy_binding, self.witness)
-        self.assertEqual(plan.usage_since, self.candidate.created_at.isoformat())
         self.assertEqual(
             self.physical.call_args.kwargs["spec"]["generation"]["namespace"],
             self.candidate.namespace,
@@ -820,7 +781,6 @@ class PublishedWalkthroughPlanTests(unittest.TestCase):
     def test_empty_publication_preserves_observed_and_unreadable_native_refusals(self) -> None:
         for fault, expected in (
             ("witness", (WalkthroughPrerequisite.COPY_WITNESS_CHANGED, "blocked")),
-            ("signin", (WalkthroughPrerequisite.PROTECTED_SIGNIN, "blocked")),
             ("unread", (WalkthroughPrerequisite.ISOLATION_OR_USAGE, "unknown")),
         ):
             with self.subTest(fault=fault):
@@ -880,7 +840,6 @@ class PublishedWalkthroughPlanTests(unittest.TestCase):
         for fact in (
             {"data": "only_copy"},
             {"production_resources": "shared"},
-            {"usage": "in_use"},
         ):
             with self.subTest(fact=fact):
                 self.store.write_disposable_lane_safety(
@@ -909,7 +868,7 @@ class PublishedWalkthroughPlanTests(unittest.TestCase):
         restored.source_mode = "upstream"
         restored.setUp()
         self.addCleanup(restored.doCleanups)
-        with patch("control_plane.odoo_walkthrough.read_drill_recent_signins", return_value=False):
+        with patch("control_plane.odoo_walkthrough.inspect_drill_testing_copy", return_value=False):
             plan = restored.plan()
             self.assertEqual(plan.copy_binding, restored.witness)
             self.assertIsNone(plan.copy_witness)
@@ -1015,7 +974,7 @@ class PublishedWalkthroughPlanTests(unittest.TestCase):
                     fixture.setUp()
                     self.addCleanup(fixture.doCleanups)
                 with patch(
-                    "control_plane.odoo_walkthrough.read_drill_recent_signins", return_value=False
+                    "control_plane.odoo_walkthrough.inspect_drill_testing_copy", return_value=False
                 ):
                     original = fixture.plan()
                     fixture.store.write_product_authority_bundle(

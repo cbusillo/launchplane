@@ -95,7 +95,7 @@ class CandidateRetentionPlanTests(unittest.TestCase):
         from control_plane import testing_candidate_release as release
 
         self.enterContext(patch.object(release, "candidate_routed", return_value=False))
-        self.enterContext(patch.object(release, "require_lane_releasable", return_value=""))
+        self.enterContext(patch.object(release, "require_lane_releasable"))
         self.inspect = self.enterContext(
             patch.object(
                 retention, "inspect_candidate_resources", return_value=(self.observation, "")

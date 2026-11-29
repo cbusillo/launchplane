@@ -302,7 +302,6 @@ class FirstTestingPublicIngressTests(unittest.IsolatedAsyncioTestCase):
             adapter.apply("initial-edge-key", Mock(spec=["assert_current", "checkpoint_effect"]))
         self.store.write_dokploy_target_record(self.target)
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):

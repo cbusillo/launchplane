@@ -2,7 +2,6 @@ from typing import Any
 import unittest
 from unittest.mock import patch
 
-from control_plane.odoo_testing_usage import OdooTestingUsage
 from control_plane.testing_replacement_resources import (
     ROUTE,
     TestingReplacementResourcesRequest,
@@ -34,12 +33,6 @@ class InitialTestingGenerationHttpTests(unittest.IsolatedAsyncioTestCase):
         self.credentials = self.enterContext(
             patch(
                 "control_plane.testing_replacement_bootstrap.require_distinct_testing_credentials"
-            )
-        )
-        self.usage = self.enterContext(
-            patch(
-                "control_plane.testing_initial_generation.read_odoo_testing_usage",
-                return_value=OdooTestingUsage("unused", False, False, "complete"),
             )
         )
 
@@ -106,22 +99,17 @@ class InitialTestingGenerationHttpTests(unittest.IsolatedAsyncioTestCase):
                 session.scalars(select(LaunchplaneDisposableReplacementPreparationRow.operation_id))
             )
         self.credentials.reset_mock()
-        self.usage.reset_mock()
         response = await self.post()
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(response.json()["error"]["code"], NativeTestingRebuildRequired.code)
         self.credentials.assert_not_called()
-        self.usage.assert_not_called()
         with self.store._session_factory() as session:
             after = tuple(
                 session.scalars(select(LaunchplaneDisposableReplacementPreparationRow.operation_id))
             )
         self.assertEqual(after, before)
 
-    async def test_positive_use_production_wrong_lane_and_client_remain_refused(self) -> None:
-        self.usage.return_value = OdooTestingUsage("in_use", True, True, "complete")
-        self.assertEqual((await self.post()).status_code, 409)
-        self.usage.return_value = OdooTestingUsage("unused", False, False, "complete")
+    async def test_production_wrong_lane_and_client_remain_refused(self) -> None:
         for changes in (
             {"instance": "prod"},
             {"context": "another"},
@@ -161,32 +149,6 @@ class InitialTestingGenerationHttpTests(unittest.IsolatedAsyncioTestCase):
             held,
         )
 
-    async def test_stopped_runtime_qualifies_positive_use_not_found_repair(
-        self,
-    ) -> None:
-        from datetime import datetime, timezone
-        from tests.support.down_lanes import record_lane_health
-
-        self.usage.return_value = OdooTestingUsage(
-            "in_use", True, True, "serving_container_stopped"
-        )
-        self.assertEqual((await self.post()).status_code, 409)
-        record_lane_health(
-            self.store,
-            self.fixture.profile.product,
-            self.fixture.context,
-            datetime.now(timezone.utc),
-            status=404,
-        )
-        # A subsequent plan must capture the changed monitoring configuration.
-        response = await self.post(key="stopped-runtime")
-        self.assertEqual(response.status_code, 202, response.text)
-        self.assertEqual(self.usage.return_value.usage, "in_use")
-        self.usage.return_value = OdooTestingUsage(
-            "in_use", True, True, "service_ambiguous_or_stopped"
-        )
-        self.assertEqual((await self.post(key="ambiguous-runtime")).status_code, 409)
-
     async def test_missing_copy_prerequisite_refuses_before_allocation_effects(self) -> None:
         from control_plane.testing_replacement_bootstrap import BootstrapPrerequisiteCode
 
@@ -197,7 +159,6 @@ class InitialTestingGenerationHttpTests(unittest.IsolatedAsyncioTestCase):
             response.json()["error"]["code"], BootstrapPrerequisiteCode.CREDENTIALS_UNVERIFIED
         )
         self.assertNotIn("fixture unavailable local credentials", response.text)
-        self.usage.assert_not_called()
         self.assertEqual(
             self.store.read_odoo_stable_target_replacement_operation_record(
                 self.success.operation_id
@@ -229,7 +190,6 @@ class InitialTestingGenerationHttpTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
         for target, code in scenarios:
-            self.usage.reset_mock()
             with (
                 self.subTest(checkpoint=code),
                 patch(target, side_effect=ValueError("private topology and credential detail")),
@@ -238,7 +198,6 @@ class InitialTestingGenerationHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 409, response.text)
                 self.assertEqual(response.json()["error"]["code"], code)
                 self.assertNotIn("private topology and credential detail", response.text)
-                self.usage.assert_not_called()
                 self.assertIsNone(
                     self.store.read_fresh_odoo_testing_generation(
                         self.fixture.profile.product, self.fixture.context
@@ -250,15 +209,6 @@ class InitialTestingGenerationHttpTests(unittest.IsolatedAsyncioTestCase):
                     instance="testing",
                 ) as owner:
                     self.assertIsNone(owner)
-
-    async def test_provider_usage_denial_is_not_reclassified_as_safety_unknown(self) -> None:
-        from control_plane.dokploy.native_copy_stream import NativeSourceAuthorizationDenied
-
-        self.usage.side_effect = NativeSourceAuthorizationDenied("private-provider-denial")
-        response = await self.post()
-        self.assertEqual(response.status_code, 403, response.text)
-        self.assertEqual(response.json()["error"]["code"], "authorization_denied")
-        self.assertNotIn("private-provider-denial", response.text)
 
     async def test_stranded_operation_and_original_target_drift_do_not_admit_initial_apply(
         self,

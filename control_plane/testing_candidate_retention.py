@@ -156,10 +156,9 @@ def build_native_testing_sweep(
         require_lane_releasable,
     )
 
-    usage_unavailable = ""
     lane_reason = ""
     try:
-        usage_unavailable = require_lane_releasable(root, store, operation)
+        require_lane_releasable(store, operation)
     except TestingCandidateReleaseRefused as error:
         lane_reason = error.code
     for candidate in owned:
@@ -189,12 +188,6 @@ def build_native_testing_sweep(
                 reasons = (*reasons, error.code)
         observed: dict[str, Any] = {"volumes": [], "capacity": []}
         references: list[NativeTestingSweepReference] = []
-        if usage_unavailable:
-            references.append(
-                NativeTestingSweepReference(
-                    reason="recent_signin_read_unavailable", kind="observation"
-                )
-            )
         try:
             unavailable = ""
             if selected or candidate.operation_id == receiver_id:

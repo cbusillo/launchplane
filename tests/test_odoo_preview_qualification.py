@@ -438,7 +438,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
         response = await self.evidence()
         self.assertEqual(response.status_code, 200, response.text)
         current = response.json()["result"]["current"]
-        self.assertEqual(current["usage"], "unused")
+        self.assertEqual(current["usage"], "unknown")
         self.assertEqual(current["production_resources"], "isolated")
         self.assertEqual(current["credential_isolation"], "separated")
         self.assertIsNone(
@@ -449,7 +449,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
         response = await self.collect()
         self.assertEqual(response.status_code, 202, response.text)
         result = response.json()["result"]
-        self.assertEqual(result["usage"], "unused")
+        self.assertEqual(result["usage"], "unknown")
         self.assertEqual(result["production_resources"], "isolated")
         self.assertEqual(result["data"], "unknown")
         self.assertEqual(self.store.read_product_profile_record(self.profile.product), self.profile)
@@ -649,7 +649,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
         self.assertEqual(result["original"]["reservation_id"], self.original.record_id)
         self.assertEqual(result["original"]["state"], "completed")
         self.assertEqual(result["binding"]["generation_id"], self.generation.generation_id)
-        self.assertEqual(result["current"]["usage"], "unused")
+        self.assertEqual(result["current"]["usage"], "unknown")
         self.assertEqual(result["current"]["production_resources"], "isolated")
         self.assertEqual(result["current"]["runtime_identity"], "verified")
         self.assertIsNone(
@@ -870,8 +870,6 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
         )
         self.frame: dict[str, object] = {
             "type": "complete",
-            "recent_signins": False,
-            "authenticated_sessions": False,
             "resources_qualified": True,
         }
         self.preview_candidates = ["fixture-local-password"]
@@ -1220,39 +1218,32 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
     async def test_native_preview_collection_uses_completed_serving_target_and_preserves_data_history(
         self,
     ) -> None:
-        for recent, sessions in ((False, False), (True, False), (False, True)):
-            with self.subTest(recent=recent, sessions=sessions):
-                self.frame.update(recent_signins=recent, authenticated_sessions=sessions)
-                response = await self.collect()
-                self.assertEqual(response.status_code, 202, response.text)
-                result = response.json()["result"]
-                self.assertEqual(result["usage"], "in_use" if recent or sessions else "unused")
-                self.assertEqual(
-                    (result["data"], result["production_resources"]), ("unknown", "isolated")
-                )
-                self.assertEqual(result["odoo_usage"]["authenticated_sessions"], sessions)
-                self.assertEqual(
-                    self.store.read_preview_record(self.preview.preview_id), self.preview
-                )
-                self.assertEqual(
-                    self.store.read_preview_generation_record(self.generation.generation_id),
-                    self.generation,
-                )
-                self.assertEqual(
-                    self.store.read_idempotency_record_by_id(self.original.record_id), self.original
-                )
-                self.assertNotIn("private-production", response.text)
-                self.assertNotIn("private-provider", response.text)
-                spec = self.remote.call_args.kwargs["payload"]["preview_spec"]
-                self.assertEqual(spec["runtime_identity"], self.identity.model_dump(mode="json"))
-                policy = json.loads(base64.b64decode(spec["integration_spec"]))
-                restore_only = {
-                    family.integration for family in INTEGRATION_FAMILIES if family.restore_only
-                }
-                self.assertTrue(
-                    restore_only.isdisjoint(family["integration"] for family in policy["families"])
-                )
-                self.assertNotIn("private-production", str(spec))
+        response = await self.collect()
+        self.assertEqual(response.status_code, 202, response.text)
+        result = response.json()["result"]
+        self.assertEqual(result["usage"], "unknown")
+        self.assertEqual((result["data"], result["production_resources"]), ("unknown", "isolated"))
+        self.assertIsNone(result["odoo_usage"]["authenticated_sessions"])
+        self.assertEqual(self.store.read_preview_record(self.preview.preview_id), self.preview)
+        self.assertEqual(
+            self.store.read_preview_generation_record(self.generation.generation_id),
+            self.generation,
+        )
+        self.assertEqual(
+            self.store.read_idempotency_record_by_id(self.original.record_id), self.original
+        )
+        self.assertNotIn("private-production", response.text)
+        self.assertNotIn("private-provider", response.text)
+        spec = self.remote.call_args.kwargs["payload"]["preview_spec"]
+        self.assertEqual(spec["runtime_identity"], self.identity.model_dump(mode="json"))
+        policy = json.loads(base64.b64decode(spec["integration_spec"]))
+        restore_only = {
+            family.integration for family in INTEGRATION_FAMILIES if family.restore_only
+        }
+        self.assertTrue(
+            restore_only.isdisjoint(family["integration"] for family in policy["families"])
+        )
+        self.assertNotIn("private-production", str(spec))
 
     async def test_missing_serving_generation_original_or_completion_refuses(self) -> None:
         for missing, code in (
@@ -1287,15 +1278,16 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
 
     async def test_missing_and_unreadable_facts_refuse_without_publishing_safety(self) -> None:
         resource_reason = f"resource_{ReadbackPredicate.MOUNTS.value}"
-        for frame, code in (
+        for remote_frame, code in (
             (
-                {"type": "complete", "unavailable": True, "reason_code": "session_file_unreadable"},
-                "session_file_unreadable",
+                {
+                    "type": "complete",
+                    "unavailable": True,
+                    "reason_code": "web_configuration_unavailable",
+                },
+                "web_configuration_unavailable",
             ),
-            (
-                {"type": "complete", "recent_signins": False, "authenticated_sessions": False},
-                "probe_result_invalid",
-            ),
+            ({"type": "complete"}, "probe_result_invalid"),
             (
                 {"type": "complete", "unavailable": True, "reason_code": resource_reason},
                 resource_reason,
@@ -1314,7 +1306,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
             ),
         ):
             with self.subTest(code=code):
-                self.frame = frame
+                self.frame = dict(remote_frame)
                 response = await self.collect()
                 self.assertEqual(response.status_code, 409, response.text)
                 self.assertIn("preview_qualification_missing:" + code, response.text)

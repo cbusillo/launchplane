@@ -270,7 +270,6 @@ class ActivationTests(unittest.TestCase):
         return host
 
     def test_retained_populated_compose_collects_current_facts_for_existing_guard(self) -> None:
-        from datetime import datetime, timezone
         from control_plane.disposable_lane_collection import collect_testing_resource_facts
         from control_plane.disposable_lanes import require_disposable_lane
         from tests.support.disposable_lanes import record_safety
@@ -282,7 +281,6 @@ class ActivationTests(unittest.TestCase):
             root=self.root,
             product=self.product,
             context=self.context,
-            now=datetime.now(timezone.utc),
         )
         assert facts is not None
         self.assertEqual(facts.get("data"), "reproducible")
@@ -477,15 +475,13 @@ class ActivationTests(unittest.TestCase):
 
         safety = self.store.read_disposable_lane_safety(self.product, self.context, "testing")
         assert safety is not None
-        for protection in ("in_use", "only_copy", "shared", "expired"):
+        for protection in ("only_copy", "shared", "expired"):
             with self.subTest(protection=protection):
 
                 def protect(**arguments: Any) -> None:
                     host.read(**arguments)
                     update: dict[str, Any] = (
-                        {"usage": "in_use", "usage_evidence": "new-staff-use"}
-                        if protection == "in_use"
-                        else {"data": "only_copy", "data_evidence": "needed-copy"}
+                        {"data": "only_copy", "data_evidence": "needed-copy"}
                         if protection == "only_copy"
                         else {
                             "production_resources": "shared",
@@ -526,7 +522,7 @@ class ActivationTests(unittest.TestCase):
     ) -> None:
         from concurrent.futures import ThreadPoolExecutor
         from threading import Event
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta
         from control_plane.disposable_lane_collection import collect_testing_resource_facts
         from control_plane.dokploy import native_copy_stream
         from control_plane.storage.postgres import PostgresRecordStore
@@ -539,7 +535,6 @@ class ActivationTests(unittest.TestCase):
             root=self.root,
             product=self.product,
             context=self.context,
-            now=datetime.now(timezone.utc),
         )
         assert facts is not None
         record_safety(self.store, self.product, self.context, "testing", usage="unknown", **facts)
@@ -713,7 +708,6 @@ class ActivationTests(unittest.TestCase):
                     self.assertTrue(reservation.provider_effect_started_at)
 
     def test_compose_preflight_denial_preserves_no_effect_operation(self) -> None:
-        from datetime import datetime, timezone
         from types import SimpleNamespace
         from control_plane.disposable_lane_collection import collect_testing_resource_facts
         from control_plane.dokploy import native_copy_stream
@@ -725,7 +719,6 @@ class ActivationTests(unittest.TestCase):
             root=self.root,
             product=self.product,
             context=self.context,
-            now=datetime.now(timezone.utc),
         )
         assert facts is not None
         record_safety(self.store, self.product, self.context, "testing", usage="unknown", **facts)
@@ -781,7 +774,6 @@ class ActivationTests(unittest.TestCase):
 
     def test_retained_compose_read_failures_preserve_denials_and_unknown_facts(self) -> None:
         import click
-        from datetime import datetime, timezone
         from control_plane import http_error_evidence
         from control_plane.dokploy import native_copy_stream
         from control_plane.disposable_lane_collection import collect_testing_resource_facts
@@ -802,7 +794,6 @@ class ActivationTests(unittest.TestCase):
                     root=self.root,
                     product=self.product,
                     context=self.context,
-                    now=datetime.now(timezone.utc),
                     trace_id="collection-refusal-trace",
                 ),
                 {},
@@ -827,11 +818,9 @@ class ActivationTests(unittest.TestCase):
                     root=self.root,
                     product=self.product,
                     context=self.context,
-                    now=datetime.now(timezone.utc),
                 )
 
     def test_changed_retained_custody_stays_unknown(self) -> None:
-        from datetime import datetime, timezone
         from control_plane.disposable_lane_collection import collect_testing_resource_facts
 
         self.retained_collection_fixture()
@@ -849,13 +838,11 @@ class ActivationTests(unittest.TestCase):
                 root=self.root,
                 product=self.product,
                 context=self.context,
-                now=datetime.now(timezone.utc),
             ),
             {},
         )
 
     def test_key_policy_change_during_compose_collection_stays_unknown(self) -> None:
-        from datetime import datetime, timezone
         from control_plane.disposable_lane_collection import collect_testing_resource_facts
         from control_plane.dokploy import native_copy_stream
 
@@ -884,7 +871,6 @@ class ActivationTests(unittest.TestCase):
                     root=self.root,
                     product=self.product,
                     context=self.context,
-                    now=datetime.now(timezone.utc),
                 ),
                 {},
             )
@@ -2236,51 +2222,6 @@ class ActivationTests(unittest.TestCase):
                             self.store, self.root, self.planned_record, resources
                         )
         self.assertEqual(self.writes, [])
-
-    def test_new_staff_use_correction_refuses_initial_custody(self) -> None:
-        from datetime import datetime, timedelta, timezone
-        from control_plane.contracts.disposable_lane import DisposableLaneSafety
-        from control_plane.disposable_lanes import resolve_disposable_observation_binding
-        from control_plane.storage.postgres import PostgresRecordStore
-
-        second = PostgresRecordStore(
-            database_url=self.store._engine.url.render_as_string(hide_password=False)
-        )
-        self.addCleanup(second.close)
-        write = self.store.write_testing_activation
-        observed: list[DisposableLaneSafety] = []
-
-        def correction(**kwargs: Any) -> None:
-            if kwargs["expected"] is None and not observed:
-                binding = resolve_disposable_observation_binding(
-                    second, product=self.product, context=self.context, instance="testing"
-                )
-                now = datetime.now(timezone.utc)
-                record = DisposableLaneSafety(
-                    product=self.product,
-                    context=self.context,
-                    instance="testing",
-                    observed_by=self.actor,
-                    observer_kind="director_agent",
-                    binding_sha256=binding.binding_sha256,
-                    usage="in_use",
-                    usage_evidence="A fresh staff-use correction.",
-                    observed_at=now,
-                    expires_at=now + timedelta(minutes=5),
-                )
-                self.assertTrue(second.publish_collected_disposable_lane_safety(record))
-                observed.append(record)
-            write(**kwargs)
-
-        with patch.object(self.store, "write_testing_activation", side_effect=correction):
-            result = self.run_activation()
-        self.assertTrue(observed)
-        self.assertEqual(result.response_status_code, 409)
-        self.assertIsNone(activation_record(self.store, self.product, self.context))
-        self.assertFalse(self.writes)
-        self.assertEqual(
-            second.read_disposable_lane_safety(self.product, self.context, "testing"), observed[0]
-        )
 
     def test_hold_continuation_requires_exact_caller_and_preserves_later_staff_hold(self) -> None:
         from control_plane.testing_activation import require_activation_hold_lift

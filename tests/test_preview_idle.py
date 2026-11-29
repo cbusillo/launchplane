@@ -823,7 +823,6 @@ class PreviewIdleOperationTests(unittest.TestCase):
 
     def test_expired_protected_use_data_and_shared_resources_still_block_idle_effects(self) -> None:
         for values in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
             {"production_resources": "separation_ready"},
@@ -854,7 +853,7 @@ class PreviewIdleOperationTests(unittest.TestCase):
                 self.store,
                 "read_disposable_lane_safety",
                 side_effect=lambda *_: (
-                    self.protective_report(usage="in_use") if protected[0] else None
+                    self.protective_report(data="only_copy") if protected[0] else None
                 ),
             ),
         ):

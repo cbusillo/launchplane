@@ -562,7 +562,6 @@ class IntegratedProductRetirementTests(unittest.IsolatedAsyncioTestCase):
     async def test_director_retirement_refuses_recorded_exceptions(self) -> None:
         self.use_director_identity()
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):
@@ -713,7 +712,7 @@ class IntegratedProductRetirementTests(unittest.IsolatedAsyncioTestCase):
                 self.profile.product,
                 self.profile.lanes[0].context,
                 "testing",
-                usage="in_use",
+                data="only_copy",
             )
             return result
 
@@ -834,7 +833,7 @@ class IntegratedProductRetirementTests(unittest.IsolatedAsyncioTestCase):
             self.store.read_product_profile_record(self.profile.product).lifecycle_state, "retiring"
         )
 
-    async def test_usage_hold_before_testing_delete_retains_a_visible_fence_and_receipt(
+    async def test_needed_copy_before_testing_delete_retains_a_visible_fence_and_receipt(
         self,
     ) -> None:
         from control_plane.disposable_lanes import require_disposable_lane
@@ -874,7 +873,7 @@ class IntegratedProductRetirementTests(unittest.IsolatedAsyncioTestCase):
                     self.profile.product,
                     self.profile.lanes[0].context,
                     "testing",
-                    usage="in_use",
+                    data="only_copy",
                 )
             return require_disposable_lane(*args, **kwargs)
 
@@ -896,7 +895,7 @@ class IntegratedProductRetirementTests(unittest.IsolatedAsyncioTestCase):
             self.store.read_product_profile_record(self.profile.product).lifecycle_state, "retiring"
         )
 
-    async def test_no_target_retirement_rechecks_usage_before_metadata_commit(self) -> None:
+    async def test_no_target_retirement_rechecks_custody_before_metadata_commit(self) -> None:
         from control_plane.product_retirement_no_target import observe_no_target_absence
         from tests.support.disposable_lanes import record_safety
 
@@ -922,7 +921,7 @@ class IntegratedProductRetirementTests(unittest.IsolatedAsyncioTestCase):
 
         def usage_changed(**kwargs: Any) -> Any:
             observation = observe_no_target_absence(**kwargs)
-            record_safety(self.store, self.profile.product, context, "testing", usage="in_use")
+            record_safety(self.store, self.profile.product, context, "testing", data="only_copy")
             return observation
 
         with (

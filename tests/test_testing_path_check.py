@@ -14,7 +14,6 @@ from control_plane.odoo_testing_restore import FRESH_TESTING_LOCAL_CREDENTIAL_KE
 from control_plane.odoo_walkthrough import WalkthroughPrerequisite
 from control_plane.testing_replacement_bootstrap import BootstrapPrerequisiteCode
 from control_plane.testing_replacement_resources import NativeTestingRebuildRequired
-from control_plane.odoo_testing_usage import OdooTestingUsage
 from control_plane.secrets import write_secret_value, LAUNCHPLANE_SECRET_MASTER_KEY_ENV_VAR
 from tests import test_testing_replacement_resources as resources
 from tests.support.http import request
@@ -26,12 +25,6 @@ class TestingPathCheckHttpTests(unittest.IsolatedAsyncioTestCase):
         self.store = self.fixture.store
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
-        self.stack.enter_context(
-            patch(
-                "control_plane.testing_initial_generation.read_odoo_testing_usage",
-                return_value=OdooTestingUsage(),
-            )
-        )
         self.stack.enter_context(
             patch.dict(
                 os.environ,
@@ -288,66 +281,8 @@ class TestingPathCheckHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(steps[WalkthroughPrerequisite.GENERATION.value]["state"], "blocked")
         self.assertNotIn("private token", response.text)
 
-    async def test_generation_use_distinguishes_unknown_usage_from_positive_use(self) -> None:
-        from datetime import datetime, timezone
-        from tests.support.down_lanes import record_lane_health
-
-        self.query = urlencode({"path": "testing", "intent": "generation"})
-        record_lane_health(
-            self.store,
-            self.fixture.profile.product,
-            self.fixture.context,
-            datetime.now(timezone.utc),
-            status=404,
-        )
-        cases: tuple[tuple[Literal["unknown", "in_use"], str, str], ...] = (
-            ("unknown", "serving_container_stopped", "clear"),
-            ("unknown", "service_ambiguous_or_stopped", "clear"),
-            ("in_use", "serving_container_stopped", "clear"),
-            ("in_use", "service_ambiguous_or_stopped", "blocked"),
-        )
-        for usage, reason, expected in cases:
-            with (
-                self.subTest(usage=usage, reason=reason),
-                patch(
-                    "control_plane.testing_initial_generation.read_odoo_testing_usage",
-                    return_value=OdooTestingUsage(usage=usage, reason_code=reason),
-                ),
-            ):
-                response = await self.read()
-            self.assertEqual(response.status_code, 200, response.text)
-            steps = {step["step_id"]: step for step in response.json()["check"]["steps"]}
-            self.assertEqual(steps["testing_generation_use"]["state"], expected)
-
 
 class TestingResourceResumePathTests(unittest.TestCase):
-    def test_stranded_replacement_does_not_require_initial_generation_use(self) -> None:
-        from tests.test_testing_replacement_bootstrap import FreshTestingBootstrapScenario
-        from control_plane.testing_path_check import read_testing_prerequisites
-
-        fixture = FreshTestingBootstrapScenario()
-        fixture.seed("")
-        self.addCleanup(fixture.doCleanups)
-        with patch("control_plane.testing_initial_generation.read_odoo_testing_usage") as usage:
-            steps = read_testing_prerequisites(
-                intent="testing-replacement",
-                store=fixture.store,
-                profile=fixture.profile,
-                root=fixture.fixture.root,
-                source_mode="ssh",
-                task_id=None,
-                operation_id=fixture.request.operation_id,
-                action_allowed=lambda *args: True,
-                caller_can_provision=False,
-                caller_can_generate=True,
-            )
-        usage.assert_not_called()
-        self.assertNotIn("testing_generation_use", {step.step_id for step in steps})
-        self.assertEqual(
-            next(step for step in steps if step.step_id == "testing_resource_allocation").state,
-            "clear",
-        )
-
     def test_source_intent_must_match_qualified_initial_resources(self) -> None:
         from tests.test_testing_replacement_bootstrap import FreshTestingBootstrapScenario
         from control_plane.testing_path_check import read_testing_prerequisites
@@ -375,10 +310,5 @@ class TestingResourceResumePathTests(unittest.TestCase):
             )
             return next(step for step in steps if step.step_id == "testing_resource_allocation")
 
-        with patch(
-            "control_plane.testing_initial_generation.read_odoo_testing_usage",
-            return_value=OdooTestingUsage(usage="unused"),
-        ) as probe:
-            self.assertEqual(allocation("ssh").state, "clear")
-            self.assertEqual(allocation("container-export").state, "blocked")
-            self.assertEqual(probe.call_args.kwargs["target"], preparation.retained_target_record)
+        self.assertEqual(allocation("ssh").state, "clear")
+        self.assertEqual(allocation("container-export").state, "blocked")

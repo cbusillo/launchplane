@@ -12786,11 +12786,7 @@ class PostgresRecordStore(HumanSessionStore):
                         session.commit()
                     return False
                 if not collect_facts and (
-                    (
-                        previous.current_usage(record.observed_at) == "in_use"
-                        and record.usage != "in_use"
-                    )
-                    or (previous.data == "only_copy" and record.data != "only_copy")
+                    (previous.data == "only_copy" and record.data != "only_copy")
                     or (
                         previous.production_resources == "shared"
                         and record.production_resources != "shared"
@@ -12800,14 +12796,9 @@ class PostgresRecordStore(HumanSessionStore):
                 if collect_facts:
                     from control_plane.disposable_lane_collection import merge_collected_safety
 
-                    was_unknown = record.usage == "unknown"
                     record = merge_collected_safety(
                         previous, record, replace_resource_facts=replace_resource_facts
                     )
-                    if was_unknown and record.usage == "in_use":
-                        self._invalidate_testing_non_use_in_session(
-                            session, product=record.product, context=record.context
-                        )
             session.merge(
                 LaunchplaneDisposableLaneSafetyRow(
                     product=record.product,
@@ -14564,22 +14555,6 @@ class PostgresRecordStore(HumanSessionStore):
                 != record.model_dump(exclude={"phase", "failure"})
             ):
                 raise ValueError("Refusal can only append original unpublished custody evidence.")
-            if (
-                not receipt_only
-                or restoring
-                or (record.failure is not None and record.failure.kind == "publication_refused")
-            ) and (before is None or not before.published):
-                safety_row = session.get(
-                    LaunchplaneDisposableLaneSafetyRow,
-                    (record.product, record.context, "testing"),
-                    with_for_update=True,
-                )
-                if (
-                    safety_row is not None
-                    and DisposableLaneSafety.model_validate(safety_row.payload).current_usage()
-                    == "in_use"
-                ):
-                    raise ValueError("Known staff use protects the retained testing recipient.")
             application = record.request.application is not None
             if before is not None and before.application_readiness is not None:
                 for name in ("private_health", "public_health"):
@@ -15270,9 +15245,7 @@ class PostgresRecordStore(HumanSessionStore):
                 # Capacity reads grant no custody permission. The common repair
                 # usage rule keeps hold/copy/resource protections, while the
                 # receiver independently proves isolation and its copy witness.
-                require_drill_use_unprotected(
-                    self, operation.product, operation.context, now=clock()
-                )
+                require_drill_use_unprotected(self, operation.product, operation.context)
             worker = session.get(
                 LaunchplaneOdooStableTargetReplacementOperationRow, operation.operation_id
             )
@@ -15320,9 +15293,7 @@ class PostgresRecordStore(HumanSessionStore):
                 # Preserve exact completed cleanup evidence even if new authority
                 # prevents using its capacity snapshot for activation.
                 try:
-                    require_drill_use_unprotected(
-                        self, operation.product, operation.context, now=clock()
-                    )
+                    require_drill_use_unprotected(self, operation.product, operation.context)
                 except DrillSkipped as error:
                     skip_code = str(error)
             for key, copy, status in zip(
@@ -15598,7 +15569,7 @@ class PostgresRecordStore(HumanSessionStore):
                 outer = getattr(self._disposable_authority_context, "session", None)
                 self._disposable_authority_context.session = session
                 try:
-                    require_drill_use_unprotected(self, product, context, now=now)
+                    require_drill_use_unprotected(self, product, context)
                 finally:
                     self._disposable_authority_context.session = outer
                 if revision != observed_revision:
@@ -15704,7 +15675,6 @@ class PostgresRecordStore(HumanSessionStore):
             prepare_drill,
             collect_drill_admission,
             drill_admission_revision,
-            drill_usage_revision,
             require_drill_use_unprotected,
         )
         from control_plane.odoo_testing_restore import generation_binding
@@ -15771,11 +15741,9 @@ class PostgresRecordStore(HumanSessionStore):
                 if candidate is None and current_safety is None:
                     from control_plane.odoo_testing_drill import require_drill_checkpoint
 
-                    require_drill_checkpoint(self, operation, now=now)
+                    require_drill_checkpoint(self, operation)
                 else:
-                    require_drill_use_unprotected(
-                        self, operation.product, operation.context, now=now
-                    )
+                    require_drill_use_unprotected(self, operation.product, operation.context)
             finally:
                 self._disposable_authority_context.session = outer
             if (
@@ -15850,16 +15818,13 @@ class PostgresRecordStore(HumanSessionStore):
                         mode="json"
                     )
                     receipt.response_payload["activation_attempt"] = operation.attempt
-                    receipt.response_payload["activation_usage_revision"] = drill_usage_revision(
-                        self, operation.product, operation.context
-                    )
                     self._sync_idempotency_row(receipt_row, receipt)
                     session.commit()
                 else:
                     outer = getattr(self._disposable_authority_context, "session", None)
                     self._disposable_authority_context.session = session
                     try:
-                        require_drill_checkpoint(self, operation, now=now)
+                        require_drill_checkpoint(self, operation)
                     finally:
                         self._disposable_authority_context.session = outer
                 return
@@ -15901,9 +15866,6 @@ class PostgresRecordStore(HumanSessionStore):
             row.payload = self._payload_dict(planned)
             receipt.response_payload["activation_safety"] = prepared.safety.model_dump(mode="json")
             receipt.response_payload["activation_attempt"] = operation.attempt
-            receipt.response_payload["activation_usage_revision"] = drill_usage_revision(
-                self, operation.product, operation.context
-            )
             self._sync_idempotency_row(receipt_row, receipt)
             session.commit()
 
@@ -16806,12 +16768,7 @@ class PostgresRecordStore(HumanSessionStore):
                 outer = getattr(self._disposable_authority_context, "session", None)
                 self._disposable_authority_context.session = session
                 try:
-                    # Configuration stays on the locked adapter. Downtime reads
-                    # use the service monitor store, which the adapter does not
-                    # expose; no provider read or usage assertion is substituted.
-                    replacement = disposable_testing_supersession(
-                        current, bindings, usage_store=self
-                    )
+                    replacement = disposable_testing_supersession(current, bindings)
                 except (DisposableLaneSafetyUnknown, ValueError, FileNotFoundError):
                     return False
                 finally:

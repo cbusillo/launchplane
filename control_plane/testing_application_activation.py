@@ -407,11 +407,6 @@ class ApplicationActivationAdapter(TestingActivationAdapter):
         hold = target.policies.staff_testing_hold
         if hold is None or hold.recorded_by != self.actor:
             raise TestingActivationRefusal("Retain this caller's explicit staging interlock.")
-        protection = self.store.read_disposable_lane_safety(
-            self.product, self.request.context, "testing"
-        )
-        if protection is not None and protection.current_usage() == "in_use":
-            raise TestingActivationRefusal("Known staff use protects the retained recipient.")
         if self.request.volume_keys or self.request.port_keys:
             raise TestingActivationRefusal(
                 "Application state is mounted from its typed specification."
@@ -1042,7 +1037,6 @@ class ApplicationActivationAdapter(TestingActivationAdapter):
                 self.store, binding, record.published_route_binding
             ):
                 raise TestingActivationRefusal("The original published route authority changed.")
-        self.require_recovery_unused(record)
 
     def verify_recovery_provider(self, record: TestingActivationRecord) -> None:
         specification = record.request.application
@@ -1906,7 +1900,6 @@ class ApplicationActivationAdapter(TestingActivationAdapter):
 
         def recovery_guard() -> None:
             lease.assert_current()
-            self.require_recovery_unused(record)
             require_retained_route_authority(self.store, record)
 
         def guard() -> None:
@@ -2022,7 +2015,6 @@ class ApplicationActivationAdapter(TestingActivationAdapter):
         def checkpoint(phase: str) -> None:
             check()
             lease.assert_current()
-            self.require_recovery_unused(record)
             require_retained_route_authority(self.store, record)
             lease.checkpoint_effect(phase)
 
@@ -2325,18 +2317,10 @@ class ApplicationActivationAdapter(TestingActivationAdapter):
             ),
         )
 
-    def require_recovery_unused(self, record: TestingActivationRecord) -> None:
-        protection = self.store.read_disposable_lane_safety(
-            record.product, record.context, "testing"
-        )
-        if protection is not None and protection.current_usage() == "in_use":
-            raise TestingActivationRefusal("Staff use pauses original route recovery.")
-
     def candidate_refusal_ready(self, record: TestingActivationRecord) -> bool:
         """Only a deliberate positive refusal may abandon an original candidate."""
         if record.published:
             return False
-        self.require_recovery_unused(record)
         if record.phase in {"restoring_application_route", "refusing_private_candidate"}:
             return True
         if self.request.mode == "refuse":
@@ -2435,7 +2419,6 @@ class ApplicationActivationAdapter(TestingActivationAdapter):
                 require_retained_route_authority(self.store, current)
                 lease.assert_current()
                 check()
-                self.require_recovery_unused(current)
                 readiness = current.application_readiness
                 unstarted = unstarted_application_recipient(
                     current,
@@ -2673,7 +2656,6 @@ class ApplicationActivationAdapter(TestingActivationAdapter):
                 )
             if self.request.mode == "refuse":
                 self.require_refusable_mount(record)
-                self.require_recovery_unused(record)
                 return ProviderObservation(
                     "absent", retry_safe=True, preserve_effect_checkpoint=True
                 )

@@ -1272,7 +1272,6 @@ class ApplicationStateVolumeTests(_ApplicationStateVolumeFixture):
                 )
         self.store.write_dokploy_target_record(target)
         for facts in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):

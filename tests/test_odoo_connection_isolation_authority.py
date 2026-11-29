@@ -200,7 +200,6 @@ class ConnectionIsolationAuthorityTests(unittest.IsolatedAsyncioTestCase):
     async def test_recorded_protections_refuse_before_driver(self) -> None:
         with patch("control_plane.http_app.execute_odoo_post_deploy_result") as execute:
             for field, value in (
-                ("usage", "in_use"),
                 ("data", "only_copy"),
                 ("production_resources", "shared"),
                 ("production_resources", "separation_ready"),
@@ -241,7 +240,7 @@ class ConnectionIsolationAuthorityTests(unittest.IsolatedAsyncioTestCase):
         self.safety()
 
         def changed(**kwargs: Any) -> Any:
-            self.safety(usage="in_use")
+            self.safety(data="only_copy")
             kwargs["before_connection_isolation_mutation"]()
             self.fail("Changed protection must stop the repair")
 
@@ -347,7 +346,7 @@ class ConnectionIsolationAuthorityTests(unittest.IsolatedAsyncioTestCase):
             scoped_agent_transport(),
             patch("control_plane.http_app.execute_odoo_post_deploy_result") as execute,
         ):
-            self.safety(usage="in_use")
+            self.safety(data="only_copy")
             response = await self.call("apply", key="granted-but-protected")
             self.assertEqual(response.status_code, 409, response.text)
             execute.assert_not_called()
@@ -378,7 +377,7 @@ class ConnectionIsolationAuthorityTests(unittest.IsolatedAsyncioTestCase):
             execute.assert_not_called()
 
     async def test_refused_before_effect_releases_reservation_for_valid_repair(self) -> None:
-        self.safety(usage="in_use")
+        self.safety(data="only_copy")
         refused = await self.call("apply", key="protected-repair")
         self.assertEqual(refused.json()["error"]["code"], "disposable_lane_safety_unknown")
         self.safety()

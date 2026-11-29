@@ -302,7 +302,7 @@ def _inspect_execution(
             from control_plane.testing_rebuild_application_state import rebuild_address
 
             inspection.base_url = rebuild_address(intent)
-        check_testing_rebuild_protection(root, store, operation, intent, actor=actor)
+        check_testing_rebuild_protection(store, operation, intent, actor=actor)
         generic_execution = (
             isinstance(intent, GenericWebTestingRebuildIntent)
             and driver.execution_available

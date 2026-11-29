@@ -2,7 +2,6 @@
 
 from control_plane.disposable_lanes import recorded_lane_protection
 from control_plane.contracts.provider_target_origin import ProviderTargetOrigin
-from control_plane.contracts.disposable_lane import DisposableLaneSafety
 from control_plane.contracts.idempotency_record import LaunchplaneIdempotencyRecord
 
 from collections.abc import Callable, Iterator
@@ -122,8 +121,6 @@ from control_plane.testing_route_effects import (
     ROUTE_PREPARING,
 )
 from control_plane.testing_address_storage import effective_testing_route
-from control_plane.lane_usage import evaluate_lane_usage
-from control_plane.odoo_testing_usage import OdooTestingUsage, read_odoo_testing_usage
 from control_plane.provider_operations import (
     DurableProviderMutationAdapter,
     ProviderEvidenceLease,
@@ -133,6 +130,7 @@ from control_plane.provider_operations import (
     ProviderOperationLease,
     run_durable_provider_operation,
 )
+from control_plane.testing_lane_hold import TESTING_HOLD_REFUSAL
 from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.testing_candidate_allocation import (
     observe_candidate_creation,
@@ -676,19 +674,17 @@ def testing_rebuild_hold_allows(
 
 
 def check_testing_rebuild_protection(
-    root: Path,
     store: PostgresRecordStore,
     operation: OdooStableTargetReplacementOperationRecord,
     intent: NativeTestingRebuildIntent | GenericWebTestingRebuildIntent,
     *,
     actor: str = "",
-    retiring: bool = False,
 ) -> None:
     target = store.read_dokploy_target_record(
         context_name=operation.context, instance_name="testing"
     )
     if not testing_rebuild_hold_allows(operation, intent, target, actor=actor):
-        raise TestingRebuildRefused("testing_staff_hold", "This testing lane has a protected hold.")
+        raise TestingRebuildRefused("testing_staff_hold", TESTING_HOLD_REFUSAL)
     safety = store.read_disposable_lane_safety(operation.product, operation.context, "testing")
     protection = recorded_lane_protection(target, safety)
     if protection.only_copy:
@@ -700,65 +696,6 @@ def check_testing_rebuild_protection(
             "testing_production_resources_shared",
             "Testing must be separated from its shared production resources before rebuilding.",
         )
-    if isinstance(intent, GenericWebTestingRebuildIntent):
-        if safety is not None and safety.current_usage() == "in_use":
-            raise _testing_use_refusal(safety)
-        return
-    usage = read_odoo_testing_usage(
-        target=intent.before.target,
-        target_id=intent.before.target_id,
-        control_plane_root=root,
-        database_url=store.database_url,
-        record_store=store,
-        product=operation.product,
-    )
-    reported_usage = (
-        "in_use" if safety is not None and safety.current_usage() == "in_use" else usage.usage
-    )
-    decision = evaluate_lane_usage(
-        store,
-        profile=intent.profile,
-        target=target,
-        target_id=intent.before.target_id,
-        instance="testing",
-        usage=reported_usage,
-        require_unused=not retiring and reported_usage != "unknown",
-        runtime_stopped=not retiring
-        and (
-            usage.reason_code == "serving_container_stopped"
-            or isinstance(intent.old, UnavailableTestingPredecessor)
-        ),
-    )
-    if decision.protected:
-        raise _testing_use_refusal(safety, usage)
-
-
-def _testing_use_refusal(
-    safety: DisposableLaneSafety | None, usage: OdooTestingUsage | None = None
-) -> TestingRebuildRefused:
-    actors: set[str] = set()
-    since: list[datetime] = []
-    expiry: list[datetime] = []
-    if safety is not None and safety.current_usage() == "in_use":
-        if safety.usage_actor:
-            actors.add(safety.usage_actor)
-        if safety.usage_since is not None:
-            since.append(safety.usage_since)
-        if safety.usage_valid_until is not None:
-            expiry.append(safety.usage_valid_until)
-    if usage is not None and usage.usage == "in_use":
-        actors.update(usage.actors)
-        if usage.since is not None:
-            since.append(usage.since)
-        if usage.valid_until is not None:
-            expiry.append(usage.valid_until)
-    return TestingRebuildRefused(
-        "testing_in_use",
-        f"Testing use recorded for {', '.join(sorted(actors)) or 'unknown actor'}; "
-        f"since {min(since).isoformat() if since else 'unknown'}; "
-        f"usage evidence expires {min(expiry).isoformat() if expiry else 'unknown'}. "
-        "Execution requires a fresh use check; data and resource protections remain independent.",
-    )
 
 
 class NativeTestingRebuildAdapter:
@@ -1182,7 +1119,7 @@ class NativeTestingRebuildExecution(TestingRebuildProvider):
             context_name=self.operation.context, instance_name="testing"
         )
         if not recovery and not testing_rebuild_hold_allows(self.operation, self.intent, target):
-            raise NativeTestingRebuildPending("A protected hold pauses this testing rebuild.")
+            raise NativeTestingRebuildPending(TESTING_HOLD_REFUSAL)
         provider: dict[str, Any] = {}
         if isinstance(self.intent.old, UnavailableTestingPredecessor):
             if not recovery and not self.cutover_started():
@@ -1324,36 +1261,6 @@ class NativeTestingRebuildExecution(TestingRebuildProvider):
             raise NativeTestingRebuildAdmissionChanged(
                 "The lane has a recorded protected copy or shared production resource."
             )
-        if not recovery and not self.cutover_started():
-            usage = read_odoo_testing_usage(
-                target=self.intent.before.target,
-                target_id=self.intent.before.target_id,
-                control_plane_root=self.root,
-                database_url=self.store.database_url,
-                record_store=self.store,
-                product=self.operation.product,
-            )
-            reported_usage = (
-                "in_use"
-                if safety is not None and safety.current_usage() == "in_use"
-                else usage.usage
-            )
-            decision = evaluate_lane_usage(
-                self.store,
-                profile=self.intent.profile,
-                target=target,
-                target_id=self.intent.before.target_id,
-                instance="testing",
-                usage=reported_usage,
-                require_unused=reported_usage != "unknown",
-                runtime_stopped=usage.reason_code == "serving_container_stopped"
-                or isinstance(self.intent.old, UnavailableTestingPredecessor),
-            )
-            if decision.protected:
-                raise NativeTestingRebuildPending("The retained testing copy is in use.")
-        # The original route effect checkpoints the final admission check.
-        # Completing that same cutover must not re-qualify historical use after
-        # its own health/identity publication invalidates the old down evidence.
         unavailable_recovery = recovery and isinstance(
             self.intent.old, UnavailableTestingPredecessor
         )
@@ -2665,9 +2572,7 @@ class NativeTestingRebuildExecution(TestingRebuildProvider):
                             instance_name="testing",
                         )
                         if not testing_rebuild_hold_allows(parent.operation, parent.intent, target):
-                            raise NativeTestingRebuildPending(
-                                "A protected hold pauses retirement of the old copy."
-                            )
+                            raise NativeTestingRebuildPending(TESTING_HOLD_REFUSAL)
                     parent.guard(recovery=recovery)
                     lease.assert_current()
                     retiring_unavailable = isinstance(
@@ -2687,11 +2592,9 @@ class NativeTestingRebuildExecution(TestingRebuildProvider):
                         parent.retiring_copy()
                     if retiring_unavailable or action == "remove-old-containers" or repeated:
                         check_testing_rebuild_protection(
-                            parent.root,
                             parent.store,
                             parent.operation,
                             parent.intent,
-                            retiring=action != "remove-old-containers",
                         )
                     parent.lease.checkpoint_effect(phase)
                     lease.checkpoint_effect(phase)

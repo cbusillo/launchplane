@@ -1079,36 +1079,7 @@ def restore_main():
                 if serving:
                     print(prefix+json.dumps({'type':'complete','new_copy_serving':True}),flush=True)
                     return
-            if spec.get('usage_required') is False:
-                print(prefix+json.dumps({'type':'complete','resources_qualified':True}),flush=True)
-                return
-            if present != '1':
-                print(prefix+json.dumps({'type':'complete','resources_qualified':True}),flush=True)
-                return
-            # Odoo records successful logins in res_users_log.create_date with
-            # create_uid naming the account. Read all accounts without logging
-            # identities or creating an Odoo session (which would add a login).
-            inspection_predicate = ReadbackPredicate.USAGE_CUTOFF
-            since=spec['usage_since']
-            from datetime import datetime,timezone
-            moment=datetime.fromisoformat(since)
-            if moment.tzinfo is None:
-                raise CopyReadbackRefused(ReadbackPredicate.USAGE_CUTOFF)
-            cutoff=moment.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S.%f')
-            try:
-                used=docker('exec','-i',containers['database'][0],'sh','-c',
-                    'psql -X -q -t -A -v ON_ERROR_STOP=1 -v usage_since="$2" -U "$POSTGRES_USER" -d "$1"',
-                    '_',database,cutoff,stdin=b"BEGIN READ ONLY; SET LOCAL statement_timeout = '10s'; SELECT EXISTS (SELECT 1 FROM res_users_log WHERE create_date >= :'usage_since'::timestamp); ROLLBACK;\n").decode().strip()
-            except RuntimeError:
-                # Physical/copy qualification already succeeded. A failed
-                # history read is UNKNOWN use, not missing resource proof.
-                # TestingProviderDenied escapes to the denied frame.
-                print(prefix+json.dumps({'type':'complete','resources_qualified':True}),flush=True)
-                return
-            if used not in {'t','f'}:
-                print(prefix+json.dumps({'type':'complete','resources_qualified':True}),flush=True)
-                return
-            print(prefix+json.dumps({'type':'complete','recent_signins':used=='t'}),flush=True)
+            print(prefix+json.dumps({'type':'complete','resources_qualified':True}),flush=True)
             return
         migrated=gen.get('migrated_source')
         if migrated is not None and present=='0':

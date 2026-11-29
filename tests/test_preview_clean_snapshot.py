@@ -66,7 +66,7 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
         credential_nonce: str = "fixture-nonce",
     ) -> dict[str, Any]:
         from control_plane.dokploy.compose import ODOO_WEB_START_COMMAND
-        from control_plane.odoo_testing_usage import ODOO_TESTING_USAGE_HOST_PROGRAM
+        from control_plane.odoo_testing_usage import ODOO_RUNTIME_INSPECTION_HOST_PROGRAM
 
         identity = {
             "product": "fixture",
@@ -128,9 +128,7 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
                     else b"integration_readback_ok=false\n"
                 )
             else:
-                frame_bytes = json.dumps(
-                    {"type": "complete", "recent_signins": False, "authenticated_sessions": True}
-                ).encode()
+                frame_bytes = json.dumps({"type": "complete"}).encode()
                 if changed:
                     self.containers["script-runner"]["Config"]["Env"].append(
                         "OTHER_SETTING=changed"
@@ -153,7 +151,7 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
             ),
             redirect_stdout(output),
         ):
-            exec(ODOO_TESTING_USAGE_HOST_PROGRAM, {"__name__": "__main__"})
+            exec(ODOO_RUNTIME_INSPECTION_HOST_PROGRAM, {"__name__": "__main__"})
         self.assertNotIn("private-production-password", output.getvalue())
         result = json.loads(output.getvalue().removeprefix("frame:"))
         assert isinstance(result, dict)
@@ -201,7 +199,6 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
                     self.assertNotIn("resources_qualified", result)
                 else:
                     self.assertIs(result["resources_qualified"], True)
-                    self.assertIs(result["authenticated_sessions"], True)
                     if scenario == "credentials":
                         self.assertIn(
                             credential_digest("fixture-nonce", "private-production-password"),

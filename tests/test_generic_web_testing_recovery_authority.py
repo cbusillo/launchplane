@@ -232,7 +232,6 @@ class GenericWebTestingRecoveryAuthorityTests(unittest.TestCase):
     def test_protected_facts_block_own_retry_without_changing_the_original(self) -> None:
         self.reserve(outcome="absent")
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):
