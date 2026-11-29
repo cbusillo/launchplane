@@ -1654,7 +1654,9 @@ and checkpoint intents; worker failures, denials and cancellation use that
 history. Completion uses only the live attempt's marker. A denial after renewal
 therefore retains the original lane fence and cannot become a terminal generic
 failure. Temporary source or metadata observations do not become permanent input
-drift. After publication, original-copy retirement uses recovery safety and the
+drift. A confirmed source copy size refusal enters the same terminal custody
+checks as a receiver capacity refusal before restore dispatch.
+After publication, original-copy retirement uses recovery safety and the
 admitted physical port, while a current staff hold still pauses its dispatch.
 The published-copy recovery check is bound to that original operation; ordinary
 maintenance continues to require the current profile port. A fresh rebuild

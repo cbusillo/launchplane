@@ -12,6 +12,7 @@ from typing import Any
 import click
 
 from control_plane.contracts.canonical_json import canonical_json_sha256
+from control_plane.copy_readback_diagnostics import ReadbackPredicate
 from control_plane.contracts.odoo_stable_target_replacement_operation import (
     OdooStableTargetReplacementOperationRecord,
 )
@@ -689,6 +690,15 @@ def release_failed_candidate(store: PostgresRecordStore, root: Path, operation_i
         )
 
     try:
+        if (
+            operation.result is not None
+            and f"readback_failed_predicate={ReadbackPredicate.SOURCE_COPY_CAPACITY}"
+            in operation.result.runtime_source.get("copy_failure", "").split()
+        ):
+            raise TestingCandidateReleaseRefused(
+                "candidate_release_source_custody",
+                "Retain the original candidate after a source copy size refusal.",
+            )
         release = build_candidate_release(root, store, product, operation_id)
     except (TestingCandidateReleaseRefused, *RELEASE_PLAN_ERRORS) as error:
         binding = json.dumps(

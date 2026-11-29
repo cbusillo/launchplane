@@ -98,7 +98,9 @@ new effect path. Preserve their original keys and evidence for reconciliation.
 
 After the worker commits a native testing rebuild as failed with an `error_code`,
 it plans and applies this same route once with the key `automatic`, outside the
-execution lock. Other outcomes and production do not reach the host. Existing
+execution lock. A source copy size refusal records an automatic hold so the
+original candidate remains in private custody. Other outcomes and production do
+not reach the host. Existing
 automatic receipts are never reapplied.
 
 `GET .../testing-rebuild/operations/{operation_id}` exposes the automatic receipt

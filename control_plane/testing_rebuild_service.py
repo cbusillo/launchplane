@@ -83,6 +83,7 @@ from control_plane.dokploy.route_rules import host_rule_may_match
 from control_plane.dokploy.native_copy_stream import (
     require_registered_remote_server,
     NativeProgramFailed,
+    NativeSourceExceedsBound,
     NativeSourceUnavailable,
     native_failure_diagnostic,
     NativeSourceAuthorizationDenied,
@@ -121,12 +122,13 @@ from control_plane.testing_route_effects import (
     ROUTE_PREPARING,
 )
 from control_plane.testing_address_storage import effective_testing_route
+from control_plane.contracts.odoo_testing_source import NATIVE_TESTING_SOURCE_BOUND_CHECKPOINT
 from control_plane.provider_operations import (
     DurableProviderMutationAdapter,
-    ProviderEvidenceLease,
     DurableProviderOperationResult,
     ProviderMutationOutcome,
     ProviderObservation,
+    ProviderEvidenceLease,
     ProviderOperationLease,
     run_durable_provider_operation,
 )
@@ -1830,6 +1832,12 @@ class NativeTestingRebuildExecution(TestingRebuildProvider):
         if self.original_fully_unavailable:
             self.remove_old_containers()
         try:
+            if (
+                isinstance(self.lease, ProviderEvidenceLease)
+                and self.lease.evidence_reservation().provider_effect_phase
+                == NATIVE_TESTING_SOURCE_BOUND_CHECKPOINT
+            ):
+                raise NativeSourceExceedsBound("The original source exceeded the copy limit.")
             self.allocation = prepare_candidate_application(
                 root=self.root,
                 store=self.store,
@@ -1890,14 +1898,17 @@ class NativeTestingRebuildExecution(TestingRebuildProvider):
                 and current.application.restore_workflow_started is False
                 and not current.application.restore_schedule_id
             ):
-                untouched_receiver_capacity_refusal = (
-                    error
-                    if isinstance(error, NativeProgramFailed)
+                if isinstance(error, NativeSourceExceedsBound):
+                    capacity_refusal = ReadbackPredicate.SOURCE_COPY_CAPACITY
+                    failure_stage = CopyFailureStage.SOURCE_TRANSFER
+                elif (
+                    isinstance(error, NativeProgramFailed)
                     and error.predicate == ReadbackPredicate.STORAGE_CAPACITY
                     and not error.unavailable
-                    else None
-                )
-                if untouched_receiver_capacity_refusal is None:
+                ):
+                    capacity_refusal = error.predicate
+                    failure_stage = CopyFailureStage.HOST_PREPARATION
+                else:
                     raise
                 self.allocation = abandon_candidate_application(
                     root=self.root,
@@ -1907,11 +1918,11 @@ class NativeTestingRebuildExecution(TestingRebuildProvider):
                     guard=self.guard,
                     cause=copy_failure_receipt(
                         {
-                            COPY_FAILURE_STAGE_MARKER: CopyFailureStage.HOST_PREPARATION,
+                            COPY_FAILURE_STAGE_MARKER: failure_stage,
                             COPY_FAILURE_KIND_MARKER: "refused",
                         }
                     )
-                    + f":readback_failed_predicate={untouched_receiver_capacity_refusal.predicate}",
+                    + f":readback_failed_predicate={capacity_refusal}",
                 )
                 assert self.allocation.application is not None
                 raise TestingRebuildPreparationFailure(
