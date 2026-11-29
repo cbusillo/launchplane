@@ -322,7 +322,7 @@ class TestingStorageTests(TestingDrillScenario):
     def test_use_report_before_locked_maintenance_refuses_provider_dispatch(self) -> None:
         from tests.support.disposable_lanes import record_safety
 
-        record_safety(self.store, self.profile.product, self.context, "testing", usage="in_use")
+        record_safety(self.store, self.profile.product, self.context, "testing", data="only_copy")
         execute = Mock()
         with self.assertRaises(DrillSkipped):
             self.prepare(execute)
@@ -425,7 +425,7 @@ class TestingStorageTests(TestingDrillScenario):
                 self.profile.product,
                 self.context,
                 "testing",
-                usage="in_use",
+                data="only_copy",
                 observed_at=datetime.fromtimestamp(self.now, timezone.utc),
             )
             return {"capacity": True, "disposals": []}

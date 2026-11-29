@@ -573,7 +573,7 @@ class UnrecordedPreviewRefreshTests(unittest.IsolatedAsyncioTestCase):
                         if after_effect:
                             kwargs["provider_effect_checkpoint"]("fixture-first-effect")
                         if protection:
-                            self.fixture.safety(usage="in_use")
+                            self.fixture.safety(data="only_copy")
                         else:
                             self.store.write_runtime_environment_record(
                                 RuntimeEnvironmentRecord(

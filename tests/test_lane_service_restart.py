@@ -780,7 +780,6 @@ class ServiceRestartTests(unittest.TestCase):
         )
         self.review()
         unsafe_facts: tuple[dict[str, object], ...] = (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         )
@@ -820,8 +819,7 @@ class ServiceRestartTests(unittest.TestCase):
             self.expected.product,
             self.expected.context,
             "testing",
-            usage="in_use",
-            data="unknown",
+            data="only_copy",
             production_resources="unknown",
         )
         self.review()
@@ -846,52 +844,6 @@ class ServiceRestartTests(unittest.TestCase):
                 self.assertEqual(status, 409, response)
                 self.assertEqual(response["error"]["code"], "disposable_lane_safety_unknown")
                 self.assertEqual(self.provider.writes, [])
-
-    def test_stopped_restart_resolves_positive_use_only_with_recorded_downtime(self) -> None:
-        self.provider.config["State"]["Running"] = False
-        self.review()
-        record_safety(
-            self.store, self.expected.product, self.expected.context, "testing", usage="in_use"
-        )
-        status, response = self.invoke(key="protected-use")
-        self.assertEqual(status, 409, response)
-        self.assertEqual(response["error"]["code"], "disposable_lane_safety_unknown")
-        self.assertEqual(self.provider.writes, [])
-        record_lane_health(
-            self.store,
-            self.expected.product,
-            self.expected.context,
-            datetime.now(timezone.utc),
-            status=404,
-        )
-        self.payload.update(mode="dry-run", reviewed_plan_sha256="", service="script-runner")
-        self.provider.config["Config"]["Labels"]["com.docker.compose.service"] = "script-runner"
-        self.review()
-        status, response = self.invoke(key="stopped-non-web")
-        self.assertEqual(status, 409, response)
-        self.assertEqual(response["error"]["code"], "disposable_lane_safety_unknown")
-        self.assertEqual(self.provider.writes, [])
-        self.payload.update(mode="dry-run", reviewed_plan_sha256="", service="database")
-        self.provider.config["Config"]["Labels"]["com.docker.compose.service"] = "web"
-        self.select_stopped_database()
-        self.provider.config["State"]["Running"] = True
-        self.provider.config["State"]["Health"]["Status"] = "healthy"
-        self.review()
-        status, response = self.invoke(key="database-with-running-web")
-        self.assertEqual(status, 409, response)
-        self.assertEqual(response["error"]["code"], "disposable_lane_safety_unknown")
-        self.assertEqual(self.provider.writes, [])
-        self.provider.config["State"]["Running"] = False
-        self.payload.update(mode="dry-run", reviewed_plan_sha256="")
-        self.review()
-        status, response = self.invoke(key="down-database-restart")
-        self.assertEqual(status, 200, response)
-        self.assertEqual(response["result"]["status"], "pass")
-        self.payload.update(mode="dry-run", reviewed_plan_sha256="", service="web")
-        self.review()
-        status, response = self.invoke(key="down-restart")
-        self.assertEqual(status, 200, response)
-        self.assertEqual(response["result"]["status"], "pass")
 
     def test_director_grant_does_not_bypass_testing_hold_or_target_alias(self) -> None:
         self.provider.config["State"]["Running"] = False

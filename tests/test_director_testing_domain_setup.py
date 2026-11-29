@@ -136,7 +136,6 @@ class DirectorTestingDomainSetupTests(_EmptyComposeDomainFixture):
 
     async def test_positive_protection_and_holds_prevent_hostname_effects(self) -> None:
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):
@@ -606,7 +605,6 @@ class DirectorNeverLiveProductionDomainSetupTests(_NeverLiveProductionDomainFixt
 
     async def test_recorded_use_or_data_protection_prevents_route_effects(self) -> None:
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):

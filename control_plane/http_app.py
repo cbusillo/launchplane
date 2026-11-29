@@ -25277,28 +25277,13 @@ def create_launchplane_fastapi_app(
                         "observed_at": observed_at,
                         "expires_at": observed_at + timedelta(seconds=observation.lifetime_seconds),
                         **facts.payload(),
-                        "usage_valid_until": (
-                            min(
-                                facts.usage_valid_until,
-                                observed_at + timedelta(seconds=observation.lifetime_seconds),
-                            )
-                            if facts.usage_valid_until is not None
-                            else None
-                        ),
-                        # Each fresh positive read is distinct from retained
-                        # historical use when only the row's resource TTL changes.
-                        "usage_evidence": (
-                            facts.usage_evidence + ":" + observed_at.isoformat()
-                            if facts.usage == "in_use"
-                            else facts.usage_evidence
-                        ),
                         **(resource_facts or {}),
                     }
                 )
                 if not store.publish_collected_disposable_lane_safety(
                     evidence, collect_facts=True, replace_resource_facts=resource_facts is not None
                 ):
-                    raise ValueError("Newer or protected usage evidence exists; collect again.")
+                    raise ValueError("A newer safety observation exists; collect again.")
                 published = store.read_disposable_lane_safety(
                     profile.product, observation.context, observation.instance
                 )
@@ -25316,8 +25301,7 @@ def create_launchplane_fastapi_app(
                         "observed_by": evidence.observed_by,
                         "observer_kind": evidence.observer_kind,
                         **{key: getattr(evidence, key) for key in facts.payload()},
-                        "historical_usage_retained": facts.usage == "unknown"
-                        and evidence.usage == "in_use",
+                        "historical_usage_retained": False,
                         "observed_at": evidence.observed_at.isoformat(),
                         "odoo_usage": odoo_usage.payload(),
                         "never_served_qualification": never_served.reason_code,
@@ -25396,7 +25380,7 @@ def create_launchplane_fastapi_app(
                 }
             )
             if not store.publish_collected_disposable_lane_safety(evidence):
-                raise ValueError("Protected usage evidence cannot be cleared by assertions.")
+                raise ValueError("Protected data or resources cannot be cleared by assertions.")
             return accepted_evidence_response(
                 trace_id=trace_id,
                 records={"product_profile": profile.product},

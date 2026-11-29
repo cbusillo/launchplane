@@ -532,44 +532,38 @@ class DisposableRuntimeAuthorityTests(_DisposableRuntimeAuthorityFixture):
         assert evidence is not None
         self.assertEqual(evidence.usage, "in_use")
 
-    async def test_unknown_reads_and_assertions_cannot_clear_use_after_binding_change(self) -> None:
+    async def test_historical_usage_does_not_refuse_a_new_observation(self) -> None:
         from control_plane.odoo_testing_usage import OdooTestingUsage
 
         profile = self.store.read_product_profile_record("example-site")
         self.store.write_product_profile_record(profile.model_copy(update={"driver_id": "odoo"}))
-        record_safety(self.store, "example-site", self.context, "testing", usage="in_use")
-        before = self.store.read_disposable_lane_safety("example-site", self.context, "testing")
         target = self.store.read_dokploy_target_record(
             context_name=self.context, instance_name="testing"
         )
         target.env["FIXTURE_SETTING"] = "changed"
         self.store.write_dokploy_target_record(target)
         inspected = await self.observe()
-        for mode in ("collect", "record"):
+        for mode in ("record", "collect"):
+            record_safety(
+                self.store,
+                "example-site",
+                self.context,
+                "testing",
+                usage="in_use",
+                usage_evidence="service:staff-testing-hold:previous",
+            )
             with patch(
                 "control_plane.http_app.inspect_odoo_lane_runtime", return_value=OdooTestingUsage()
             ):
                 response = await self.observe(
                     mode=mode, expected_binding_sha256=inspected.json()["result"]["binding_sha256"]
                 )
-            if mode == "collect":
-                self.assertEqual(response.status_code, 202, response.text)
-                current = self.store.read_disposable_lane_safety(
-                    "example-site", self.context, "testing"
-                )
-                assert current is not None and before is not None
-                self.assertEqual(current.usage, before.usage)
-                self.assertEqual(current.usage_evidence, before.usage_evidence)
-                self.assertEqual(
-                    (current.data, current.production_resources), ("unknown", "unknown")
-                )
-                before = current
-            else:
-                self.assertEqual(response.status_code, 409, response.text)
-                self.assertEqual(
-                    self.store.read_disposable_lane_safety("example-site", self.context, "testing"),
-                    before,
-                )
+            self.assertEqual(response.status_code, 202, response.text)
+            current = self.store.read_disposable_lane_safety(
+                "example-site", self.context, "testing"
+            )
+            assert current is not None
+            self.assertEqual(current.usage, "unknown")
 
     async def test_expired_collection_and_aliased_targets_cannot_publish_unused(self) -> None:
         from control_plane.odoo_testing_usage import OdooTestingUsage

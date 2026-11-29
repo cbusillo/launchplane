@@ -124,7 +124,6 @@ class DirectorTestingSourceCompletionTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):

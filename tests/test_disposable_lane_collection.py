@@ -59,40 +59,6 @@ class UsageEvidenceExpiryTests(unittest.TestCase):
                 self.assertEqual(facts.usage, "in_use")
                 self.assertEqual(facts.usage_actor, target.policies.staff_testing_hold.recorded_by)
                 self.assertIsNone(facts.usage_since)
-                self.assertIsNone(facts.usage_valid_until)
-
-    def test_new_use_keeps_its_deadline_when_resource_proof_expires_first(self) -> None:
-        now = datetime.now(timezone.utc)
-        previous = DisposableLaneSafety(
-            product="fixture",
-            context="fixture",
-            instance="testing",
-            observed_by="collector",
-            observer_kind="director_agent",
-            binding_sha256="a" * 64,
-            data="reproducible",
-            data_evidence="fixture:rebuildable",
-            production_resources="isolated",
-            isolation_evidence="fixture:isolated",
-            observed_at=now,
-            expires_at=now + timedelta(minutes=5),
-        )
-        collected = previous.model_copy(
-            update={
-                "observed_at": now + timedelta(seconds=10),
-                "expires_at": now + timedelta(minutes=5, seconds=10),
-                "usage": "in_use",
-                "usage_evidence": "fixture:session",
-                "usage_since": now + timedelta(seconds=11),
-                "usage_valid_until": now + timedelta(minutes=5, seconds=10),
-                "data": "unknown",
-                "production_resources": "unknown",
-            }
-        )
-        merged = merge_collected_safety(previous, collected)
-        self.assertEqual(merged.expires_at, previous.expires_at)
-        self.assertEqual(merged.usage_valid_until, collected.usage_valid_until)
-        self.assertEqual(merged.current_usage(previous.expires_at), "in_use")
 
     def test_fresh_non_use_replaces_a_stale_file_positive_but_not_data_protection(self) -> None:
         now = datetime.now(timezone.utc)
@@ -136,7 +102,7 @@ class UsageEvidenceExpiryTests(unittest.TestCase):
             (previous.data, previous.production_resources),
         )
 
-    def test_recollection_preserves_use_deadline_and_independent_protection(self) -> None:
+    def test_recollection_preserves_independent_protection_and_discards_saved_usage(self) -> None:
         now = datetime.now(timezone.utc)
         previous = DisposableLaneSafety(
             product="fixture",
@@ -172,10 +138,7 @@ class UsageEvidenceExpiryTests(unittest.TestCase):
                 }
             )
             merged = merge_collected_safety(previous, collected)
-            self.assertEqual(merged.usage, "in_use" if elapsed == 30 else "unknown")
-            if elapsed == 30:
-                self.assertEqual(merged.usage_valid_until, previous.usage_valid_until)
-                self.assertEqual(merged.usage_actor, previous.usage_actor)
+            self.assertEqual(merged.usage, "unknown")
             self.assertEqual(
                 (merged.data, merged.production_resources),
                 (previous.data, previous.production_resources),

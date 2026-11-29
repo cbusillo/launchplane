@@ -461,10 +461,12 @@ class CandidateReleaseGuardTests(unittest.TestCase):
     def test_lane_release_refuses_a_tracked_hold_and_names_how_to_lift_it(self) -> None:
         store = Mock()
         target = store.read_dokploy_target_record.return_value
-        target.policies.staff_testing_hold = Mock()
+        target.policies.staff_testing_hold = Mock(purpose="staff_testing")
         with self.assertRaisesRegex(TestingCandidateReleaseRefused, "lift it") as refusal:
             release.require_lane_releasable(store, failed_operation())
         self.assertEqual(refusal.exception.code, "testing_staff_hold")
+        target.policies.staff_testing_hold.purpose = "isolation_staging"
+        release.require_lane_releasable(store, failed_operation())
         target.policies.staff_testing_hold = None
         release.require_lane_releasable(store, failed_operation())
 

@@ -12702,7 +12702,7 @@ class RealPostgresExistingPreviewQualificationTests(unittest.TestCase):
                                 preview.context,
                                 "pr-42",
                                 preview=preview,
-                                usage="in_use",
+                                data="only_copy",
                             )
                         else:
                             second.write_runtime_environment_record(

@@ -21,7 +21,6 @@ class CollectedDisposableLaneFacts:
     usage_evidence: str = ""
     usage_actor: str = ""
     usage_since: datetime | None = None
-    usage_valid_until: datetime | None = None
     data_evidence: str = ""
     isolation_evidence: str = ""
 
@@ -33,7 +32,7 @@ class CollectedDisposableLaneFacts:
             "usage_evidence": self.usage_evidence,
             "usage_actor": self.usage_actor,
             "usage_since": self.usage_since,
-            "usage_valid_until": self.usage_valid_until,
+            "usage_valid_until": None,
             "data_evidence": self.data_evidence,
             "isolation_evidence": self.isolation_evidence,
         }
@@ -178,14 +177,6 @@ def merge_collected_safety(
 ) -> DisposableLaneSafety:
     """Keep protection and independent fresh proofs; collection never renews them."""
     changes: dict[str, object] = {}
-    if previous.current_usage(collected.observed_at) == "in_use" and collected.usage == "unknown":
-        changes.update(
-            usage="in_use",
-            usage_evidence=previous.usage_evidence,
-            usage_actor=previous.usage_actor,
-            usage_since=previous.usage_since,
-            usage_valid_until=previous.usage_valid_until,
-        )
     if previous.data == "only_copy":
         changes.update(data="only_copy", data_evidence=previous.data_evidence)
     if previous.production_resources in {"shared", "separation_ready"}:

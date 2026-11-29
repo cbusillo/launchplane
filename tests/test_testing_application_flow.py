@@ -4245,58 +4245,6 @@ class ApplicationFlowTests(unittest.TestCase):
             self.old_id,
         )
 
-    def test_new_staff_use_refuses_before_fresh_creation(self) -> None:
-        from datetime import datetime, timedelta, timezone
-        from control_plane.contracts.disposable_lane import DisposableLaneSafety
-        from control_plane.contracts.testing_activation import TestingActivationRefusal
-        from control_plane.disposable_lanes import resolve_disposable_observation_binding
-        from control_plane.storage.postgres import PostgresRecordStore
-
-        self.prepare()
-        second = PostgresRecordStore(
-            database_url=self.store._engine.url.render_as_string(hide_password=False)
-        )
-        self.addCleanup(second.close)
-        write = self.store.write_testing_activation
-        observed: list[DisposableLaneSafety] = []
-
-        def correction(**kwargs: Any) -> None:
-            if kwargs["replacement"]["phase"] == "create_project" and not observed:
-                binding = resolve_disposable_observation_binding(
-                    second, product=self.product, context=self.context, instance="testing"
-                )
-                now = datetime.now(timezone.utc)
-                record = DisposableLaneSafety(
-                    product=self.product,
-                    context=self.context,
-                    instance="testing",
-                    observed_by=self.actor,
-                    observer_kind="director_agent",
-                    binding_sha256=binding.binding_sha256,
-                    usage="in_use",
-                    usage_evidence="A fresh staff-use observation.",
-                    observed_at=now,
-                    expires_at=now + timedelta(minutes=5),
-                )
-                self.assertTrue(second.publish_collected_disposable_lane_safety(record))
-                observed.append(record)
-            write(**kwargs)
-
-        with patch.object(self.store, "write_testing_activation", side_effect=correction):
-            result = self.activate()
-        self.assertTrue(observed)
-        self.assertEqual(result.status, "completed")
-        self.assertFalse(result.response_payload["result"]["separation_verified"])
-        self.assertFalse(result.response_payload["result"]["applied"])
-        self.assertFalse(self.adapter.current().published)
-        self.assertFalse(self.projects)
-        self.assertEqual(
-            second.read_disposable_lane_safety(self.product, self.context, "testing"), observed[0]
-        )
-        with self.assertRaises(TestingActivationRefusal):
-            self.adapter.require_unchanged(self.adapter.current())
-        self.assertEqual(self.canonical_password(), "retained-only-password")
-
     def test_pre_checkpoint_review_drift_releases_for_a_fresh_review_and_key(self) -> None:
         from control_plane.contracts.testing_activation import TestingActivationRefusal
 

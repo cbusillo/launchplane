@@ -262,7 +262,8 @@ def require_lane_releasable(
     target = store.read_dokploy_target_record(
         context_name=operation.context, instance_name="testing"
     )
-    if target.policies.staff_testing_hold is not None:
+    hold = target.policies.staff_testing_hold
+    if hold is not None and hold.purpose == "staff_testing":
         raise TestingCandidateReleaseRefused("testing_staff_hold", TESTING_HOLD_REFUSAL)
 
 

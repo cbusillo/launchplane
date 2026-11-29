@@ -367,7 +367,7 @@ class InterruptedPreviewCreationTests(unittest.IsolatedAsyncioTestCase):
     async def test_protection_blocks_original_continuation_without_another_effect(self) -> None:
         self.assertEqual((await self.fixture.preview_apply()).status_code, 409)
         mutations = list(self.mutations)
-        self.fixture.safety(usage="in_use")
+        self.fixture.safety(data="only_copy")
         self.assertEqual((await self.fixture.preview_apply()).status_code, 409)
         self.assertEqual(self.mutations, mutations)
 

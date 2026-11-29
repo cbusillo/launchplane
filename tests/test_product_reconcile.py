@@ -6419,7 +6419,6 @@ class ProductReconcilePreviewTests(ProductReconcileTestCase):
             "site",
             "cm",
             "pr-5",
-            usage="in_use" if protection == "in_use" else "unknown",
             data="only_copy" if protection == "only_copy" else "unknown",
             production_resources=protection
             if protection in {"shared", "separation_ready"}
@@ -6445,7 +6444,7 @@ class ProductReconcilePreviewTests(ProductReconcileTestCase):
         self.request("preview", 5)
         self.assertEqual(self.reconcile()["preview_result_status"], "pass")
         for index, protection in enumerate(
-            ("in_use", "staff_testing", "only_copy", "shared", "separation_ready", "alias")
+            ("staff_testing", "only_copy", "shared", "separation_ready", "alias")
         ):
             with self.subTest(protection=protection):
                 self._record_preview_protection(protection)
@@ -6502,7 +6501,7 @@ class ProductReconcilePreviewTests(ProductReconcileTestCase):
 
     def test_automatic_creation_keeps_recorded_protection_without_an_unused_witness(self) -> None:
         self.github.add_run(50, PR_HEAD, event="pull_request")
-        for protection in ("in_use", "staff_testing", "only_copy", "shared", "separation_ready"):
+        for protection in ("staff_testing", "only_copy", "shared", "separation_ready"):
             with self.subTest(protection=protection):
                 self._record_preview_protection(protection)
                 self.request("preview", 5)
@@ -6538,7 +6537,7 @@ class ProductReconcilePreviewTests(ProductReconcileTestCase):
 
         def protect_after_plan(**kwargs: Any) -> dict[str, object]:
             result = build(**kwargs)
-            self._record_preview_protection("in_use")
+            self._record_preview_protection("only_copy")
             return result
 
         def protect_before_effect(**kwargs: Any) -> dict[str, object]:

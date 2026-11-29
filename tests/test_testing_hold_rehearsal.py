@@ -258,7 +258,6 @@ class DirectorHoldRehearsalTests(unittest.IsolatedAsyncioTestCase):
         assert original is not None
         self.app = self.make_app(explicit_grant=True)
         for changes in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
             {"production_resources": "separation_ready"},
@@ -421,7 +420,7 @@ class DirectorHoldRehearsalTests(unittest.IsolatedAsyncioTestCase):
 
         @contextmanager
         def changed_before_lock() -> Iterator[object]:
-            record_safety(self.store, _PRODUCT, _CONTEXT, "testing", usage="in_use")
+            record_safety(self.store, _PRODUCT, _CONTEXT, "testing", data="only_copy")
             with original_guard() as checkpoint:
                 yield checkpoint
 

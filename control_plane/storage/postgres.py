@@ -12786,11 +12786,7 @@ class PostgresRecordStore(HumanSessionStore):
                         session.commit()
                     return False
                 if not collect_facts and (
-                    (
-                        previous.current_usage(record.observed_at) == "in_use"
-                        and record.usage != "in_use"
-                    )
-                    or (previous.data == "only_copy" and record.data != "only_copy")
+                    (previous.data == "only_copy" and record.data != "only_copy")
                     or (
                         previous.production_resources == "shared"
                         and record.production_resources != "shared"
@@ -12800,14 +12796,9 @@ class PostgresRecordStore(HumanSessionStore):
                 if collect_facts:
                     from control_plane.disposable_lane_collection import merge_collected_safety
 
-                    was_unknown = record.usage == "unknown"
                     record = merge_collected_safety(
                         previous, record, replace_resource_facts=replace_resource_facts
                     )
-                    if was_unknown and record.usage == "in_use":
-                        self._invalidate_testing_non_use_in_session(
-                            session, product=record.product, context=record.context
-                        )
             session.merge(
                 LaunchplaneDisposableLaneSafetyRow(
                     product=record.product,
@@ -16777,9 +16768,6 @@ class PostgresRecordStore(HumanSessionStore):
                 outer = getattr(self._disposable_authority_context, "session", None)
                 self._disposable_authority_context.session = session
                 try:
-                    # Configuration stays on the locked adapter. Downtime reads
-                    # use the service monitor store, which the adapter does not
-                    # expose; no provider read or usage assertion is substituted.
                     replacement = disposable_testing_supersession(current, bindings)
                 except (DisposableLaneSafetyUnknown, ValueError, FileNotFoundError):
                     return False

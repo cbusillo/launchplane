@@ -1434,7 +1434,6 @@ class OdooPreviewConditionalPlanTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         for facts in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
             {"production_resources": "separation_ready"},

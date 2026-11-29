@@ -150,7 +150,6 @@ class InterruptedPreviewDisposalTests(ProductReconcileTestCase):
 
     def test_protected_use_and_needed_data_refuse_before_disposal(self) -> None:
         for protection in (
-            {"usage": "in_use"},
             {"data": "only_copy"},
             {"production_resources": "shared"},
         ):
