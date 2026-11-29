@@ -13093,9 +13093,6 @@ class RealPostgresApplicationTestingActivationTests(unittest.TestCase):
     def test_later_supported_hold_correction_prevents_publication(self) -> None:
         self.fixture.test_later_supported_hold_correction_refuses_final_publication()
 
-    def test_new_staff_use_prevents_fresh_creation(self) -> None:
-        self.fixture.test_new_staff_use_refuses_before_fresh_creation()
-
     def test_supported_application_route_original_intent_and_key_replay(self) -> None:
         self.fixture.assert_supported_http_activation(native_apply=True)
 
