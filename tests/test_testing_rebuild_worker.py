@@ -4569,7 +4569,54 @@ class NativeTestingWorkerTests(unittest.TestCase):
     ) -> None:
         from control_plane.copy_readback_diagnostics import ReadbackPredicate
         from control_plane.dokploy.native_copy_stream import NativeProgramFailed
-        from control_plane.operation_status_read import operation_status_read_view
+
+        self._assert_capacity_refusal_retains_candidate(
+            NativeProgramFailed(
+                "The receiver has insufficient storage.",
+                predicate=ReadbackPredicate.STORAGE_CAPACITY,
+                kind="refused",
+            ),
+            ReadbackPredicate.STORAGE_CAPACITY,
+        )
+
+    def test_oversized_source_ends_undispatched_restore_and_retains_candidate(self) -> None:
+        from control_plane.copy_readback_diagnostics import ReadbackPredicate
+        from control_plane.dokploy.native_copy_stream import NativeSourceExceedsBound
+        from control_plane.contracts.odoo_testing_source import (
+            NATIVE_TESTING_SOURCE_BOUND_CHECKPOINT,
+        )
+        from control_plane.testing_candidate_application import CandidateObservationUnavailable
+
+        def refuse_source(**kwargs: Any) -> None:
+            kwargs["before_provider_mutation"](NATIVE_TESTING_SOURCE_BOUND_CHECKPOINT)
+            raise NativeSourceExceedsBound("The source exceeds the copy limit.")
+
+        candidate = self._set_undispatched_testing_restore()
+        with (
+            patch.object(api, "dokploy_request", side_effect=self.fixture.fixture.configure),
+            patch.object(
+                api, "list_deployments_for_target", return_value=self.fixture.fixture.deployments
+            ),
+            patch.object(
+                post_deploy, "run_compose_post_deploy_update", side_effect=refuse_source
+            ) as source_read,
+        ):
+            with (
+                patch.object(
+                    service,
+                    "abandon_candidate_application",
+                    side_effect=CandidateObservationUnavailable("Custody read is incomplete."),
+                ),
+                self.assertRaises(service.NativeTestingRebuildPending),
+            ):
+                self.execute()
+            result = self.execute()
+        source_read.assert_called_once()
+        self._assert_retained_undispatched_restore(
+            candidate, result, ReadbackPredicate.SOURCE_COPY_CAPACITY
+        )
+
+    def _set_undispatched_testing_restore(self) -> TestingCandidateAllocation:
         from control_plane.storage.postgres import LaunchplaneTestingCandidateRow
 
         candidate = self.fixture.candidate
@@ -4592,6 +4639,16 @@ class NativeTestingWorkerTests(unittest.TestCase):
             row = session.get(LaunchplaneTestingCandidateRow, candidate.namespace)
             assert row is not None
             row.payload = undispatched.model_dump(mode="json", exclude_none=True)
+        return candidate
+
+    def _assert_capacity_refusal_retains_candidate(
+        self, capacity_error: ValueError, expected_predicate: str
+    ) -> None:
+        from control_plane.copy_readback_diagnostics import ReadbackPredicate
+        from control_plane.dokploy.native_copy_stream import NativeProgramFailed
+        from control_plane.operation_status_read import operation_status_read_view
+
+        candidate = self._set_undispatched_testing_restore()
 
         def refusal(predicate: str, kind: str) -> NativeProgramFailed:
             return NativeProgramFailed(
@@ -4632,9 +4689,19 @@ class NativeTestingWorkerTests(unittest.TestCase):
             with patch.object(
                 service,
                 "prepare_candidate_application",
-                side_effect=refusal(ReadbackPredicate.STORAGE_CAPACITY, "refused"),
+                side_effect=capacity_error,
             ):
                 result = self.execute()
+        self._assert_retained_undispatched_restore(candidate, result, expected_predicate)
+
+    def _assert_retained_undispatched_restore(
+        self,
+        candidate: TestingCandidateAllocation,
+        result: OdooStableTargetReplacementApplyResult,
+        expected_predicate: str,
+    ) -> None:
+        from control_plane.operation_status_read import operation_status_read_view
+
         self.assertEqual(result.error_code, "candidate_preparation_failed")
         retained = self.store.read_testing_candidate(candidate.namespace)
         assert retained is not None and retained.application is not None
@@ -4643,10 +4710,7 @@ class NativeTestingWorkerTests(unittest.TestCase):
             self.operation.model_copy(update={"result": result, "error_code": result.error_code}),
             poll_url="fixture",
         )
-        self.assertIn(
-            "readback_failed_predicate=storage_capacity_available",
-            cast(str, ended["error_description"]),
-        )
+        self.assertIn(expected_predicate, cast(str, ended["error_description"]))
         self.assertEqual(self.execute(), result)
         self.assertEqual(self.effects, [])
         self.assertEqual(self.current(), self.fixture.before)

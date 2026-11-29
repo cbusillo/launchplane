@@ -251,6 +251,7 @@ class ReadbackPredicate(StrEnum):
     BACKING_STORAGE = "backing_storage_valid"
     BACKING_DISTINCT = "backing_storage_distinct"
     STORAGE_CAPACITY = "storage_capacity_available"
+    SOURCE_COPY_CAPACITY = "source_copy_capacity_available"
     STORAGE_CONSUMERS = "storage_consumers_exclusive"
     INSTANCE = "copy_instance_valid"
     NAMESPACE = "copy_namespace_valid"
