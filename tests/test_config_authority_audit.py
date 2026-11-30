@@ -231,7 +231,17 @@ class ConfigAuthorityAuditTest(unittest.TestCase):
                 "  deploy:\n"
                 "    environment: production\n"
                 "    steps:\n"
-                f"      - uses: pypa/gh-action-pypi-publish@{'a' * 40}\n",
+                f"      - uses: pypa/gh-action-pypi-publish@{'a' * 40}\n"
+                "  branch_release:\n"
+                "    environment:\n"
+                "      name: production\n"
+                "    steps:\n"
+                "      - run: gh release create ${{ github.head_ref }}\n"
+                "        env:\n"
+                "          GH_TOKEN: ${{ github.token }}\n"
+                "      - run: 'gh release create v1.0.0; gh issue list'\n"
+                "        env:\n"
+                "          GH_TOKEN: ${{ github.token }}\n",
                 encoding="utf-8",
             )
             _commit_all(root)
@@ -253,6 +263,9 @@ class ConfigAuthorityAuditTest(unittest.TestCase):
                 19: "needs_classification",
                 21: "needs_classification",
                 25: "needs_classification",
+                30: "needs_classification",
+                34: "needs_classification",
+                37: "needs_classification",
             },
         )
 
