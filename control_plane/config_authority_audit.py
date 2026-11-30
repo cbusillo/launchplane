@@ -1886,10 +1886,10 @@ def _scan_source_text(
     parser = _parser_name(source_file.path)
     candidates: list[tuple[int, str, object]] = []
     coverage_gaps: list[CoverageGap] = []
-    source_allow_context: dict[str, object] = {}
+    source_allow_reasons: dict[str, object] = {}
     if parser == "python_ast":
         parsed_candidates, parse_error = _python_candidates(
-            text, allow_context=source_allow_context
+            text, allow_context=source_allow_reasons
         )
         candidates.extend(parsed_candidates)
         if parse_error:
@@ -1913,7 +1913,7 @@ def _scan_source_text(
     elif parser == "yaml_line_scan":
         candidates.extend(_yaml_line_candidates(text))
         if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", source_file.relative_path):
-            source_allow_context["workflow_release_fields"] = _workflow_release_fields(text)
+            source_allow_reasons["workflow_release_fields"] = _workflow_release_fields(text)
         coverage_gaps.append(
             CoverageGap(
                 source_file.relative_path,
@@ -1932,7 +1932,7 @@ def _scan_source_text(
         path=source_file.relative_path,
         candidates=candidates,
     )
-    allow_context = {**allow_context, **source_allow_context}
+    allow_context = {**allow_context, **source_allow_reasons}
     if repository_package:
         allow_context = {**allow_context, "repository_package": repository_package}
     if (
