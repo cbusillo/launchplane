@@ -1911,12 +1911,8 @@ def _scan_source_text(
                 CoverageGap(source_file.relative_path, "parse_failure", parse_error)
             )
     elif parser == "yaml_line_scan":
-        workflow = re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", source_file.relative_path)
-        candidates.extend(_yaml_line_candidates(text, workflow=workflow is not None))
-        if workflow and any(
-            (key, value) in (("environment", "pypi"), ("GH_TOKEN", "${{ github.token }}"))
-            for _, key, value in candidates
-        ):
+        candidates.extend(_yaml_line_candidates(text))
+        if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", source_file.relative_path):
             source_allow_context["workflow_release_fields"] = _workflow_release_fields(text)
         coverage_gaps.append(
             CoverageGap(
@@ -2494,14 +2490,17 @@ def _workflow_release_fields(text: str) -> set[tuple[int, str, str]]:
 def _yaml_direct_fields(node: Node | None) -> dict[str, Node]:
     if not isinstance(node, MappingNode):
         return {}
-    return {
+    fields = {
         key.value: value
         for key, value in node.value
-        if isinstance(key, ScalarNode) and value.start_mark.index >= key.end_mark.index
+        if isinstance(key, ScalarNode)
+        and key.value != "<<"
+        and value.start_mark.index >= key.end_mark.index
     }
+    return fields if len(fields) == len(node.value) else {}
 
 
-def _yaml_line_candidates(text: str, *, workflow: bool) -> list[tuple[int, str, object]]:
+def _yaml_line_candidates(text: str) -> list[tuple[int, str, object]]:
     candidates: list[tuple[int, str, object]] = []
     lines = text.splitlines()
     index = 0
@@ -2620,7 +2619,7 @@ def _yaml_line_candidates(text: str, *, workflow: bool) -> list[tuple[int, str, 
             index += 1
             continue
         yaml_key = _unquote(match.group("key"))
-        key = _yaml_candidate_key(context_stack, yaml_key, workflow=workflow)
+        key = _yaml_candidate_key(context_stack, yaml_key)
         value = _strip_inline_comment(match.group("value")).strip()
         if value in YAML_BLOCK_SCALAR_OPENERS:
             block_lines, next_index = _yaml_block_scalar_lines(
@@ -2645,7 +2644,6 @@ def _yaml_line_candidates(text: str, *, workflow: bool) -> list[tuple[int, str, 
                 generic_web_preview_uses_indent = indent
             if (
                 yaml_key in IGNORED_YAML_SCALAR_KEYS
-                and key != "environment"
                 and not _is_yaml_reusable_workflow_reference(block_value)
                 and not _is_launchplane_dependency_health_action_reference(block_value)
             ):
@@ -2687,7 +2685,6 @@ def _yaml_line_candidates(text: str, *, workflow: bool) -> list[tuple[int, str, 
                 generic_web_preview_uses_indent = indent
             if (
                 yaml_key in IGNORED_YAML_SCALAR_KEYS
-                and key != "environment"
                 and not _is_yaml_reusable_workflow_reference(scalar_value)
                 and not _is_launchplane_dependency_health_action_reference(scalar_value)
             ):
@@ -2706,17 +2703,7 @@ def _yaml_context_for_indent(
     ]
 
 
-def _yaml_candidate_key(
-    context_stack: Sequence[tuple[int, str]], key: str, *, workflow: bool
-) -> str:
-    if (
-        workflow
-        and key == "name"
-        and len(context_stack) == 3
-        and context_stack[0][1] == "jobs"
-        and context_stack[-1][1] == "environment"
-    ):
-        return "environment"
+def _yaml_candidate_key(context_stack: Sequence[tuple[int, str]], key: str) -> str:
     if key == "group" and context_stack and context_stack[-1][1] == "runs-on":
         return "runs-on.group"
     if key == "labels" and context_stack and context_stack[-1][1] == "runs-on":
