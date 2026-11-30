@@ -16,6 +16,9 @@ import subprocess
 import tomllib
 import tokenize
 from typing import Protocol, cast
+import yaml
+from yaml.nodes import MappingNode, Node, ScalarNode, SequenceNode
+
 from control_plane.runtime_platform_credentials import PLATFORM_CREDENTIAL_KEYS
 from control_plane.contracts.record_fields import GIT_SHA1_PATTERN
 
@@ -1883,10 +1886,10 @@ def _scan_source_text(
     parser = _parser_name(source_file.path)
     candidates: list[tuple[int, str, object]] = []
     coverage_gaps: list[CoverageGap] = []
-    python_allow_reasons: dict[str, object] = {}
+    source_allow_context: dict[str, object] = {}
     if parser == "python_ast":
         parsed_candidates, parse_error = _python_candidates(
-            text, allow_context=python_allow_reasons
+            text, allow_context=source_allow_context
         )
         candidates.extend(parsed_candidates)
         if parse_error:
@@ -1909,6 +1912,11 @@ def _scan_source_text(
             )
     elif parser == "yaml_line_scan":
         candidates.extend(_yaml_line_candidates(text))
+        if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", source_file.relative_path) and any(
+            (key, value) in (("environment", "pypi"), ("GH_TOKEN", "${{ github.token }}"))
+            for _, key, value in candidates
+        ):
+            source_allow_context["workflow_release_fields"] = _workflow_release_fields(text)
         coverage_gaps.append(
             CoverageGap(
                 source_file.relative_path,
@@ -1927,7 +1935,7 @@ def _scan_source_text(
         path=source_file.relative_path,
         candidates=candidates,
     )
-    allow_context = {**allow_context, **python_allow_reasons}
+    allow_context = {**allow_context, **source_allow_context}
     if repository_package:
         allow_context = {**allow_context, "repository_package": repository_package}
     if (
@@ -2440,6 +2448,55 @@ def _toml_candidates(text: str) -> tuple[list[tuple[int, str, object]], str]:
 
 class _YamlRunnerScalar(str):
     """A job runner label, never a serialized runner selector."""
+
+
+def _workflow_release_fields(text: str) -> set[tuple[int, str, str]]:
+    try:
+        workflow = yaml.compose(text, Loader=yaml.SafeLoader)
+    except (yaml.YAMLError, RecursionError):
+        return set()
+
+    allowed: set[tuple[int, str, str]] = set()
+    for job in _yaml_direct_fields(_yaml_direct_fields(workflow).get("jobs")).values():
+        job_fields = _yaml_direct_fields(job)
+        steps = job_fields.get("steps")
+        if not isinstance(steps, SequenceNode):
+            continue
+        environment = job_fields.get("environment")
+        for step in steps.value:
+            fields = _yaml_direct_fields(step)
+            action = fields.get("uses")
+            if (
+                isinstance(action, ScalarNode)
+                and re.fullmatch(r"pypa/gh-action-pypi-publish@[0-9a-f]{40}", action.value)
+                and isinstance(environment, ScalarNode)
+                and environment.value == "pypi"
+            ):
+                allowed.add((environment.start_mark.line + 1, "environment", environment.value))
+
+            command = fields.get("run")
+            token = _yaml_direct_fields(fields.get("env")).get("GH_TOKEN")
+            if (
+                isinstance(command, ScalarNode)
+                and re.fullmatch(
+                    r"gh release create[ \t]+[^\n;&|`<>()]+",
+                    command.value.strip().replace("\\\n", " "),
+                )
+                and isinstance(token, ScalarNode)
+                and token.value == "${{ github.token }}"
+            ):
+                allowed.add((token.start_mark.line + 1, "GH_TOKEN", token.value))
+    return allowed
+
+
+def _yaml_direct_fields(node: Node | None) -> dict[str, Node]:
+    if not isinstance(node, MappingNode):
+        return {}
+    return {
+        key.value: value
+        for key, value in node.value
+        if isinstance(key, ScalarNode) and value.start_mark.index >= key.end_mark.index
+    }
 
 
 def _yaml_line_candidates(text: str) -> list[tuple[int, str, object]]:
@@ -3211,6 +3268,10 @@ def _allow_reason(
         value=value,
     ):
         return ALLOW_REASON_THIN_CONNECTOR_INPUT
+    release_fields = allow_context.get("workflow_release_fields")
+    if isinstance(release_fields, set) and isinstance(value, str):
+        if (line, key, value) in release_fields:
+            return ALLOW_REASON_THIN_CONNECTOR_INPUT
     if normalized.startswith(".github/workflows/") and _is_dependency_health_workflow_mechanic(
         key=key,
         value=value,

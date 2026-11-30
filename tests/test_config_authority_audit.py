@@ -198,6 +198,64 @@ class ConfigAuthorityAuditTest(unittest.TestCase):
                     "",
                 )
 
+    def test_pypi_and_github_release_mechanics_are_scoped_to_the_job_and_step(self) -> None:
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _init_repo(root)
+            workflow = root / ".github" / "workflows" / "publish.yml"
+            workflow.parent.mkdir(parents=True)
+            workflow.write_text(
+                "jobs:\n"
+                "  upload:\n"
+                "    environment: pypi\n"
+                "    permissions:\n"
+                "      id-token: write\n"
+                "    env:\n"
+                "      GH_TOKEN: ${{ github.token }}\n"
+                "      ENVIRONMENT: pypi\n"
+                "    steps:\n"
+                f"      - uses: pypa/gh-action-pypi-publish@{'a' * 40}\n"
+                "      - run: gh release create v1.0.0\n"
+                "        env:\n"
+                "          GH_TOKEN: ${{ github.token }}\n"
+                "      - run: gh release create v1.0.0\n"
+                "        env:\n"
+                "          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}\n"
+                "      - run: gh issue list\n"
+                "        env:\n"
+                "          GH_TOKEN: ${{ github.token }}\n"
+                "  build:\n"
+                "    environment: pypi\n"
+                "    steps:\n"
+                "      - run: echo Building\n"
+                "  deploy:\n"
+                "    environment: production\n"
+                "    steps:\n"
+                f"      - uses: pypa/gh-action-pypi-publish@{'a' * 40}\n",
+                encoding="utf-8",
+            )
+            _commit_all(root)
+            payload = build_config_authority_audit(control_plane_root=root)
+
+        classifications = {
+            finding["line"]: finding["classification"]
+            for finding in _findings(payload)
+            if finding["key"] in {"environment", "GH_TOKEN", "ENVIRONMENT"}
+        }
+        self.assertEqual(
+            classifications,
+            {
+                3: "allowed",
+                7: "needs_classification",
+                8: "needs_classification",
+                13: "allowed",
+                16: "needs_classification",
+                19: "needs_classification",
+                21: "needs_classification",
+                25: "needs_classification",
+            },
+        )
+
     def test_python_repo_policy_default_is_reported_and_redacted(self) -> None:
         with TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
