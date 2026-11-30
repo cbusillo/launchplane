@@ -465,6 +465,11 @@ package lists remain findings. This recognizes repository build/package ownershi
 it grants no package permissions and does not allow arbitrary secret bindings,
 image metadata credentials, or Launchplane runtime authority.
 
+The PyPI caller in `publish.yml` can reference the owner's shared workflow at
+`cbusillo/.github/.github/workflows/pypi-release.yml` with a full commit SHA.
+The gate still classifies mutable refs and other repositories' release
+workflows as repository authority.
+
 When admins need to inspect or mutate tracked Dokploy target records, use the
 DB-backed Launchplane CLI surface rather than editing any repo-local file:
 

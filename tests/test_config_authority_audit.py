@@ -62,6 +62,37 @@ def _gaps(payload: dict[str, object]) -> list[dict[str, object]]:
 
 
 class ConfigAuthorityAuditTest(unittest.TestCase):
+    def test_product_gate_accepts_only_the_pinned_shared_pypi_release_workflow(self) -> None:
+        sha = "a" * 40
+        workflow = ".github/workflows/pypi-release.yml"
+        cases = (
+            ("cbusillo/.github", workflow, sha, True),
+            ("cbusillo/.github", workflow, "main", False),
+            ("cbusillo/other-repo", workflow, sha, False),
+            ("another-owner/.github", workflow, sha, False),
+            ("cbusillo/.github", ".github/workflows/deploy.yml", sha, False),
+        )
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _init_repo(root)
+            caller = root / ".github/workflows/publish.yml"
+            caller.parent.mkdir(parents=True)
+            for repository, called_workflow, ref, accepted in cases:
+                with self.subTest(repository=repository, workflow=called_workflow, ref=ref):
+                    caller.write_text(
+                        f"jobs:\n  decide:\n    uses: {repository}/{called_workflow}@{ref}\n",
+                        encoding="utf-8",
+                    )
+                    _commit_all(root)
+                    report = build_config_authority_audit(control_plane_root=root)
+                    gate = evaluate_config_authority_gate(report, profile="product-repo")
+                    self.assertEqual(gate["status"], "pass" if accepted else "fail", gate)
+                    if not accepted:
+                        self.assertEqual(
+                            {finding["rule_id"] for finding in _findings(report)},
+                            {"repository_authority"},
+                        )
+
     def test_repository_owned_publishing_and_cleanup_gate(self) -> None:
         cases = (
             (

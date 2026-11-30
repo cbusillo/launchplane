@@ -167,6 +167,9 @@ GITHUB_INPUT_REFERENCE_PATTERN = re.compile(
 LAUNCHPLANE_REUSABLE_WORKFLOW_PATTERN = re.compile(
     r"^cbusillo/launchplane/\.github/workflows/[A-Za-z0-9_.-]+\.yml@(?:main|[0-9a-f]{40})$"
 )
+PINNED_SHARED_PYPI_RELEASE_WORKFLOW_PATTERN = re.compile(
+    r"cbusillo/\.github/\.github/workflows/pypi-release\.yml@[0-9a-f]{40}"
+)
 LAUNCHPLANE_CONFIG_AUTHORITY_WORKFLOW_PATH = ".github/workflows/launchplane-config-authority.yml"
 # A reusable workflow in the same repository names a file, not authority.
 SAME_REPOSITORY_REUSABLE_WORKFLOW_PATTERN = re.compile(
@@ -3371,6 +3374,12 @@ def _allow_reason(
     if normalized.startswith(".github/workflows/") and _is_launchplane_reusable_workflow(
         key=key,
         value=value,
+    ):
+        return ALLOW_REASON_THIN_CONNECTOR_INPUT
+    if (
+        normalized == ".github/workflows/publish.yml"
+        and key == "uses"
+        and PINNED_SHARED_PYPI_RELEASE_WORKFLOW_PATTERN.fullmatch(_string_value(value).strip())
     ):
         return ALLOW_REASON_THIN_CONNECTOR_INPUT
     if normalized.startswith(".github/workflows/") and _is_workflow_response_summary_field(
