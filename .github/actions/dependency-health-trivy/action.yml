@@ -106,6 +106,8 @@ runs:
         target_text_file="${output_directory}/target-advisory-text.txt"
         printf '%s' "${INPUT_TARGET_ADVISORY_TEXT}" > "${target_text_file}"
 
+        UV_PYTHON="$(< "${launchplane_root}/.python-version")"
+        export UV_PYTHON
         export UV_PROJECT_ENVIRONMENT="${RUNNER_TEMP}/launchplane-dependency-health-venv-${GITHUB_RUN_ID}-${job_slug}"
 
         uv run --project "${launchplane_root}" launchplane dependency-health trivy-snapshot \
