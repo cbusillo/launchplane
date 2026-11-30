@@ -465,7 +465,7 @@ package lists remain findings. This recognizes repository build/package ownershi
 it grants no package permissions and does not allow arbitrary secret bindings,
 image metadata credentials, or Launchplane runtime authority.
 
-The PyPI caller in `publish.yml` can reference the owner's shared workflow at
+The PyPI caller in `publish.yml` can reference the shared PyPI workflow at
 `cbusillo/.github/.github/workflows/pypi-release.yml` with a full commit SHA.
 The gate still classifies mutable refs and other repositories' release
 workflows as repository authority.
