@@ -1021,10 +1021,11 @@ A journaled compose deploy whose reply was lost is settled by its own unique
 deployment title: recovery requires exactly one terminal deployment with that
 title in a complete terminal history, the same proof an acknowledged deploy
 needs, and no queued or running job for the target in Dokploy's queue. A
-lost `compose.update` reply is settled the same way without a title: that call
-only writes configuration and starts nothing, and the next attempt sends the
-whole source again, so a complete terminal target history and no queued or
-running target job are enough. A lost schedule trigger is settled only by the
+lost `compose.update` reply is settled the same way without a title, once it
+was dispatched at least ten minutes earlier: that call only writes
+configuration and starts nothing, and the next attempt computes and writes the
+configuration it deploys with, as it would after an acknowledged write that was
+followed by a failure. A lost schedule trigger is settled only by the
 one run it started. Every other unacknowledged effect, including other
 configuration writes and an untitled deploy, keeps the fence held.
 

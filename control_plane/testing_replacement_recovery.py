@@ -382,6 +382,18 @@ def _lost_configuration_write_settles_when_target_quiescent(
     return not effect.acknowledged and effect.path == "/api/compose.update"
 
 
+_LOST_CONFIGURATION_WRITE_PROVIDER_PROCESSING_BOUND_SECONDS = 600
+
+
+def _lost_configuration_write_past_provider_processing(effect: TestingReplacementEffect) -> bool:
+    dispatched_at = _timestamp(effect.dispatched_at)
+    return (
+        dispatched_at is not None
+        and datetime.now(UTC).timestamp() - dispatched_at
+        >= _LOST_CONFIGURATION_WRITE_PROVIDER_PROCESSING_BOUND_SECONDS
+    )
+
+
 def _outcome_provable(effect: TestingReplacementEffect) -> bool:
     if effect.acknowledged or _lost_configuration_write_settles_when_target_quiescent(effect):
         return True
@@ -534,6 +546,8 @@ def inspect_testing_replacement(
         elif effect.path not in _SYNCHRONOUS_PATHS:
             return None
         elif _lost_configuration_write_settles_when_target_quiescent(effect):
+            if not _lost_configuration_write_past_provider_processing(effect):
+                return None
             inspection[effect.reference] = "configuration_unacknowledged_target_quiescent"
         else:
             inspection[effect.reference] = "configuration_acknowledged"

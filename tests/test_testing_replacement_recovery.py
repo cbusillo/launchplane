@@ -1412,9 +1412,25 @@ class TestingReplacementRecoveryTests(unittest.TestCase):
     def test_lost_compose_update_reply_settles_only_once_target_is_quiescent(self) -> None:
         for store, root in self.stores():
             operation = self.running(store)
-            fenced = self.lose_reply(store, operation, "/api/compose.update")
-            assert fenced.recovery_journal is not None
-            self.assertFalse(fenced.recovery_journal.effects[0].acknowledged)
+            lost = self.lose_reply(store, operation, "/api/compose.update")
+            assert lost.recovery_journal is not None
+            self.assertFalse(lost.recovery_journal.effects[0].acknowledged)
+            with self.provider([{"deploymentId": "deploy-1", "status": "done"}]):
+                self.assertIsNone(inspect_testing_replacement(lost, root))
+            fenced = lost.model_copy(
+                update={
+                    "recovery_journal": lost.recovery_journal.model_copy(
+                        update={
+                            "effects": (
+                                lost.recovery_journal.effects[0].model_copy(
+                                    update={"dispatched_at": stamp(-600)}
+                                ),
+                            )
+                        }
+                    )
+                }
+            )
+            getattr(store, "write_odoo_stable_target_replacement_operation_record")(fenced)
             pending_target_job: api.JsonObject = {
                 "state": "waiting",
                 "data": {"composeId": "compose-123"},
