@@ -1020,8 +1020,13 @@ quiescent observation remains evidence, not release permission.
 A journaled compose deploy whose reply was lost is settled by its own unique
 deployment title: recovery requires exactly one terminal deployment with that
 title in a complete terminal history, the same proof an acknowledged deploy
-needs, and no queued or running job for the target in Dokploy's queue. Every other unacknowledged effect, including a schedule run, a
-configuration write and an untitled deploy, keeps the fence held.
+needs, and no queued or running job for the target in Dokploy's queue. A
+lost `compose.update` reply is settled the same way without a title: that call
+only writes configuration and starts nothing, and the next attempt sends the
+whole source again, so a complete terminal target history and no queued or
+running target job are enough. A lost schedule trigger is settled only by the
+one run it started. Every other unacknowledged effect, including other
+configuration writes and an untitled deploy, keeps the fence held.
 
 Only a proved-quiescent attempt is cancelled with the existing timestamped
 `safe_to_release=true` attestation. The observed references are persisted beside

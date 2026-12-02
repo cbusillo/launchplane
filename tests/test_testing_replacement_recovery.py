@@ -1071,7 +1071,7 @@ class TestingReplacementRecoveryTests(unittest.TestCase):
     def test_unacknowledged_refusal_names_each_effect_path_but_no_reference(self) -> None:
         for store, root in self.stores():
             operation = self.running(store)
-            fenced = self.lose_compose_update_reply(store, operation)
+            fenced = self.lose_reply(store, operation, "/api/domain.create")
             diagnostics: list[str] = []
             with patch.object(api, "dokploy_request") as provider_read:
                 view = testing_replacement_recovery_read(
@@ -1079,7 +1079,7 @@ class TestingReplacementRecoveryTests(unittest.TestCase):
                 )
             provider_read.assert_not_called()
             self.assertEqual(view["reason"], "recovery_dispatch_unacknowledged")
-            self.assertEqual(diagnostics, ["Unacknowledged effects: api_compose_update."])
+            self.assertEqual(diagnostics, ["Unacknowledged effects: api_domain_create."])
             assert fenced.recovery_journal is not None
             self.assertNotIn(fenced.recovery_journal.effects[0].reference, diagnostics[0])
 
@@ -1224,8 +1224,11 @@ class TestingReplacementRecoveryTests(unittest.TestCase):
         self.assertEqual(fenced.status, "reconciliation_required")
         return fenced
 
-    def lose_compose_update_reply(
-        self, store: TestingRecoveryStore, operation: OdooStableTargetReplacementOperationRecord
+    def lose_reply(
+        self,
+        store: TestingRecoveryStore,
+        operation: OdooStableTargetReplacementOperationRecord,
+        path: str,
     ) -> OdooStableTargetReplacementOperationRecord:
         with guard_testing_replacement(store, operation, "worker", lambda _: None):
             with patch.object(api, "_dokploy_request", side_effect=TimeoutError):
@@ -1233,7 +1236,7 @@ class TestingReplacementRecoveryTests(unittest.TestCase):
                     api.dokploy_request(
                         host="https://provider.test",
                         token="fixture-token",
-                        path="/api/compose.update",
+                        path=path,
                         method="POST",
                         payload={"composeId": "compose-123"},
                     )
@@ -1406,19 +1409,33 @@ class TestingReplacementRecoveryTests(unittest.TestCase):
             pending = getattr(store, "list_product_reconcile_requests")(product="site")
             self.assertEqual(pending[0].target_key, "site:testing")
 
-    def test_dispatch_intent_survives_timeout_and_cannot_be_replayed(self) -> None:
+    def test_lost_compose_update_reply_settles_only_once_target_is_quiescent(self) -> None:
         for store, root in self.stores():
             operation = self.running(store)
-            fenced = self.lose_compose_update_reply(store, operation)
+            fenced = self.lose_reply(store, operation, "/api/compose.update")
             assert fenced.recovery_journal is not None
             self.assertFalse(fenced.recovery_journal.effects[0].acknowledged)
-            with self.provider():
-                self.assertEqual(recover_stranded_testing_replacements(store, root), ())
+            pending_target_job: api.JsonObject = {
+                "state": "waiting",
+                "data": {"composeId": "compose-123"},
+            }
+            busy: tuple[tuple[list[api.JsonObject], list[api.JsonObject]], ...] = (
+                ([{"deploymentId": "deploy-1", "status": "running"}], []),
+                ([{"deploymentId": "deploy-1", "status": "done"}], [pending_target_job]),
+            )
+            for history, queue in busy:
+                with self.provider(history, queue=queue):
+                    self.assertIsNone(inspect_testing_replacement(fenced, root))
+                    self.assertEqual(recover_stranded_testing_replacements(store, root), ())
+            with self.provider([{"deploymentId": "deploy-1", "status": "done"}]):
+                self.assertEqual(
+                    recover_stranded_testing_replacements(store, root), (operation.operation_id,)
+                )
             self.assertEqual(
                 store.read_odoo_stable_target_replacement_operation_record(
                     operation.operation_id
                 ).status,
-                "reconciliation_required",
+                "cancelled",
             )
 
     def test_acknowledged_native_delivery_uses_one_aggregate_effect_and_recovers(self) -> None:

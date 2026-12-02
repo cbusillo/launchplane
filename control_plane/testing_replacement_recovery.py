@@ -376,8 +376,14 @@ def _unproven_effect_paths(journal: TestingReplacementRecoveryJournal) -> str:
     return f"Unacknowledged effects: {', '.join(paths)}."
 
 
+def _lost_configuration_write_settles_when_target_quiescent(
+    effect: TestingReplacementEffect,
+) -> bool:
+    return not effect.acknowledged and effect.path == "/api/compose.update"
+
+
 def _outcome_provable(effect: TestingReplacementEffect) -> bool:
-    if effect.acknowledged:
+    if effect.acknowledged or _lost_configuration_write_settles_when_target_quiescent(effect):
         return True
     if effect.path == "/api/schedule.runManually":
         return bool(effect.schedule_id)
@@ -527,6 +533,8 @@ def inspect_testing_replacement(
             inspection[effect.reference] = f"schedule:{effect.schedule_id}:terminal"
         elif effect.path not in _SYNCHRONOUS_PATHS:
             return None
+        elif _lost_configuration_write_settles_when_target_quiescent(effect):
+            inspection[effect.reference] = "configuration_unacknowledged_target_quiescent"
         else:
             inspection[effect.reference] = "configuration_acknowledged"
     return inspection
