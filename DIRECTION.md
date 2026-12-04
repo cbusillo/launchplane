@@ -111,18 +111,5 @@ fits this file.
 
 ## Milestones
 
-- `Product repos never call Launchplane` proves the CM website's previews,
-  testing deploys, and releases run from its own builds with no Launchplane
-  workflow, grant, or build setting referenced by its repository; ends if a
-  Launchplane change forces a product repository change, or a product change
-  needs a new Launchplane grant.
-- `Merge train that just works` proves an agent's merge lands in one pass
-  without a wedge, a hand merge, or main going red on its own, and a Ready
-  change runs on testing within 30 minutes; ends if the friction log gains
-  the same entry twice.
-- `Real prod safe on every live product` proves every promotion of a product
-  marked Live is preceded by a verified backup, and each Live product's first
-  Client-started release proves rollback with the one-time drill; ends if a
-  Live product's promotion happens without one.
-- `Retired machinery deleted` proves the retired designs above are gone from
-  the code; ends if a deletion breaks a live product.
+None. Launchplane is frozen while it is rebuilt
+([direction#194](https://github.com/cbusillo/direction/issues/194)).
