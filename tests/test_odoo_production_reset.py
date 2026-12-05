@@ -412,6 +412,22 @@ class ResettableLaneTests(ResettableLaneFixture):
         with self.assertRaises(ValueError):
             require_resettable_lane(self.store, self.profile.product, self.context)
 
+    def test_finished_production_operations_do_not_block_but_unfinished_ones_do(self) -> None:
+        def operations(**query: Any) -> tuple[str, ...]:
+            return () if query.get("statuses") else ("finished-starter-setup",)
+
+        with patch.object(
+            self.store, "list_odoo_stable_target_replacement_operation_records", operations
+        ):
+            require_resettable_lane(self.store, self.profile.product, self.context)
+        with patch.object(
+            self.store,
+            "list_odoo_stable_target_replacement_operation_records",
+            return_value=("running-replacement",),
+        ):
+            with self.assertRaises(ValueError):
+                require_resettable_lane(self.store, self.profile.product, self.context)
+
     def test_a_product_with_an_accepted_release_is_not_reset(self) -> None:
         with patch.object(
             self.store,
