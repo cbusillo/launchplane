@@ -969,7 +969,13 @@ def first_empty_storage_snapshot(
             or str(row.get("Name", "")).startswith(project + "_")
             or any(mount.get("Source") in storage_names for mount in mounts)
         ):
-            raise ValueError(f"Original resources are referenced by service {row.get('Name')}.")
+            claimed = sorted(
+                str(mount.get("Source")) for mount in mounts if mount.get("Source") in storage_names
+            )
+            raise ValueError(
+                f"Original resources are referenced by service {row.get('Name')}"
+                + (f" (volumes {', '.join(claimed)})." if claimed else ".")
+            )
         for mount in mounts:
             if mount.get("Type") not in {"volume", "bind", "tmpfs"}:
                 raise ValueError("Service backing storage is unknown.")
