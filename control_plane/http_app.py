@@ -1049,6 +1049,9 @@ from control_plane.http_routes.testing_private_ingress import (
     register_testing_private_ingress_routes,
 )
 from control_plane.http_routes.testing_verification import register_testing_verification_routes
+from control_plane.http_routes.odoo_production_reset import (
+    register_odoo_production_reset_routes,
+)
 from control_plane.http_routes.testing_generation_retirement import (
     register_testing_generation_retirement_routes,
 )
@@ -31758,6 +31761,12 @@ def create_launchplane_fastapi_app(
         app,
         dependencies=read_route_dependencies,
         mutation_identity=read_browser_mutation_identity,
+    )
+    register_odoo_production_reset_routes(
+        app,
+        dependencies=read_route_dependencies,
+        mutation_identity=read_browser_mutation_identity,
+        root=resolved_control_plane_root,
     )
     register_testing_address_routes(
         app,

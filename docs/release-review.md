@@ -89,6 +89,32 @@ initialization and repromotion still require the exact accepted fingerprint.
 Changed protected facts retain the hold; changed forward inputs need fresh
 review and acceptance.
 
+### Resetting a never-live production lane
+
+A production lane still holding a starter from before Launchplane released it
+is not an original absence, so this branch cannot start. `POST
+/v1/odoo-production-reset` empties it. The signed-in administrator or the
+Director agent runs a dry run, then applies its `reviewed_plan_sha256` with an
+`Idempotency-Key`. The reset refuses a lane that is Live or not recorded
+`prelaunch`, whose data authority is not `resettable` with `empty` rebuilds
+allowed, that is protected (staff hold, recorded use, only-copy data, shared
+resources or ownership), that Launchplane has released or is releasing, or
+whose containers write outside the lane's own volumes and project directory.
+It also refuses a Swarm stack, Dokploy mounts and a running provider
+deployment.
+
+Apply removes the lane's project containers, volumes, networks and project
+directory on its server, clears the Compose environment and source, turns
+automatic deployment off and removes the finished provider deployment history.
+One transaction then deletes the lane's production deployment, promotion,
+backup-gate, release-tuple and inventory records and keeps them, with the
+reason and caller, in the reset's receipt. Finally it runs the first release's
+own storage qualification and absent-production check. Replaying the key
+returns the receipt. A lane that changed after review refuses before any
+effect. Every step converges, so a fresh dry run and apply finish a partial
+reset. The target, its domains and schedules, and runtime settings stay. A dry
+run on an emptied lane reports `empty_proved`.
+
 ## Recorded source inputs
 
 Odoo release review lists addon, base-image and build-tool commit ranges from

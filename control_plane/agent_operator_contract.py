@@ -22,6 +22,7 @@ from control_plane.contracts.disposable_lane import (
 from control_plane.merge_train_policy_operations import MERGE_TRAIN_OPERATIONAL_POLICY_ROUTE
 from control_plane.testing_generation_retirement import ROUTE as TESTING_GENERATION_RETIREMENT_ROUTE
 from control_plane.testing_address import ROUTE as TESTING_ADDRESS_ROUTE
+from control_plane.odoo_production_reset import ROUTE as ODOO_PRODUCTION_RESET_ROUTE
 from control_plane.testing_lane_aliases import ROUTE as TESTING_LANE_ALIASES_ROUTE
 from control_plane.generic_web_deploy_recovery_http import (
     GENERIC_WEB_DEPLOY_RECOVERY_DRY_RUN_ROUTE,
@@ -385,6 +386,15 @@ OPERATION_SPECS = (
         "POST",
         TESTING_LANE_ALIASES_ROUTE,
         "Set the extra host names a native Odoo testing lane serves beside its canonical host; apply publishes the reviewed route on the current copy and records it, and every later deploy keeps it. An empty list removes them.",
+        ("service_api", "generic_caller"),
+        ("dry-run", "apply"),
+        "apply",
+        ("reviewed_plan_sha256",),
+    ),
+    OperationSpec(
+        "POST",
+        ODOO_PRODUCTION_RESET_ROUTE,
+        "Reset a never-live, resettable Odoo production lane to empty: remove its stack and storage, clear its Compose inputs and finished provider history, retire its records into an archive, and prove the first-release branch qualifies. Refuses a live, protected or Launchplane-released lane.",
         ("service_api", "generic_caller"),
         ("dry-run", "apply"),
         "apply",

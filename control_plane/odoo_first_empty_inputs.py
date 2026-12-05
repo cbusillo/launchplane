@@ -18,6 +18,7 @@ from control_plane.contracts.deploy_target import ProviderTargetRecord
 from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
 from control_plane.contracts.release_review import AbsentProduction, ReleaseReviewDecisionRecord
+from control_plane.contracts.runtime_environment_record import RuntimeEnvironmentRecord
 from control_plane.contracts.product_profile_record import (
     FRESH_TESTING_LOCAL_CREDENTIAL_KEYS,
     LaunchplaneProductProfileRecord,
@@ -97,18 +98,17 @@ class QualifiedFirstEmptyInputs:
             raise ValueError("First-empty qualification is stale or belongs to another target.")
 
 
-def resolve_first_empty_authority(
-    store: PostgresRecordStore,
-    product: str,
-    context: str,
-    *,
-    pending_deployment: DeploymentRecord | None = None,
-    release_decision: ReleaseReviewDecisionRecord | None = None,
-    inverse_decision: ReleaseReviewDecisionRecord | None = None,
-    allow_release_history: bool = False,
-) -> FirstEmptyAuthority:
-    if release_decision is not None and inverse_decision is not None:
-        raise ValueError("Forward and inverse authority are separate release boundaries.")
+@dataclass(frozen=True)
+class OriginalLane:
+    profile: LaunchplaneProductProfileRecord
+    target: DokployTargetRecord
+    target_id: DokployTargetIdRecord
+    provider: ProviderTargetRecord
+
+
+def require_unprotected_original_lane(
+    store: PostgresRecordStore, product: str, context: str
+) -> OriginalLane:
     profile = store.read_product_profile_record(product)
     lane = next(
         (lane for lane in profile.lanes if (lane.context, lane.instance) == (context, "prod")), None
@@ -159,23 +159,12 @@ def resolve_first_empty_authority(
         or safety.production_resources in {"shared", "separation_ready"}
     ):
         raise ValueError("Recorded data, use or custody protects this target.")
-    decision = release_decision or inverse_decision
-    if decision is not None:
-        require_first_release_history(store, decision, context)
-    elif allow_release_history:
-        require_first_release_history(store, None, context, product=product)
-    elif (
-        store.list_deployment_records(context_name=context, instance_name="prod")
-        != ((pending_deployment,) if pending_deployment is not None else ())
-        or store.list_promotion_records(context_name=context, to_instance_name="prod")
-        or store.list_backup_gate_records(context_name=context, instance_name="prod")
-        or any(
-            record.context == context and record.channel == "prod"
-            for record in store.list_release_tuple_records()
-        )
-    ):
-        raise ValueError("Production history requires the existing recovery or release route.")
-    runtime = store.list_runtime_environment_records()
+    return OriginalLane(profile, target, target_id, provider)
+
+
+def original_storage_volumes(
+    runtime: tuple[RuntimeEnvironmentRecord, ...], context: str
+) -> tuple[str, ...]:
     exact = [
         record
         for record in runtime
@@ -197,6 +186,46 @@ def resolve_first_empty_authority(
         )
     ):
         raise ValueError("Original storage intent is missing or shared with another lane.")
+    return volumes
+
+
+def resolve_first_empty_authority(
+    store: PostgresRecordStore,
+    product: str,
+    context: str,
+    *,
+    pending_deployment: DeploymentRecord | None = None,
+    release_decision: ReleaseReviewDecisionRecord | None = None,
+    inverse_decision: ReleaseReviewDecisionRecord | None = None,
+    allow_release_history: bool = False,
+) -> FirstEmptyAuthority:
+    if release_decision is not None and inverse_decision is not None:
+        raise ValueError("Forward and inverse authority are separate release boundaries.")
+    original = require_unprotected_original_lane(store, product, context)
+    profile, target, target_id, provider = (
+        original.profile,
+        original.target,
+        original.target_id,
+        original.provider,
+    )
+    decision = release_decision or inverse_decision
+    if decision is not None:
+        require_first_release_history(store, decision, context)
+    elif allow_release_history:
+        require_first_release_history(store, None, context, product=product)
+    elif (
+        store.list_deployment_records(context_name=context, instance_name="prod")
+        != ((pending_deployment,) if pending_deployment is not None else ())
+        or store.list_promotion_records(context_name=context, to_instance_name="prod")
+        or store.list_backup_gate_records(context_name=context, instance_name="prod")
+        or any(
+            record.context == context and record.channel == "prod"
+            for record in store.list_release_tuple_records()
+        )
+    ):
+        raise ValueError("Production history requires the existing recovery or release route.")
+    runtime = store.list_runtime_environment_records()
+    volumes = original_storage_volumes(runtime, context)
     deliveries = tuple(
         SecretDeliverySetExpectation(
             integration="runtime_environment",
