@@ -268,6 +268,8 @@ try:
     result = {'type':'complete', 'binding':digest(spec), **outcome}
 except PermissionError:
     result = {'type':'denied'}
+except ValueError as error:
+    result = {'type':'complete', 'binding':digest(spec), 'refused':str(error)[:500]}
 except Exception as error:
     sites=[]
     failure_traceback=error.__traceback__
@@ -411,6 +413,8 @@ def run_storage_program(
         or frames[0].get("binding") != nonvalidating_compact_sorted_json_sha256(spec)
     ):
         raise ValueError("The production storage step did not complete.")
+    if isinstance(frames[0].get("refused"), str):
+        raise ValueError(f"The lane's host refused: {frames[0]['refused']}")
     return frames[0]
 
 

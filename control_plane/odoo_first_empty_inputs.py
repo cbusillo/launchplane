@@ -969,12 +969,21 @@ def first_empty_storage_snapshot(
             or str(row.get("Name", "")).startswith(project + "_")
             or any(mount.get("Source") in storage_names for mount in mounts)
         ):
-            raise ValueError("Original resources are referenced by a service.")
+            claimed = sorted(
+                str(mount.get("Source")) for mount in mounts if mount.get("Source") in storage_names
+            )
+            raise ValueError(
+                f"Original resources are referenced by service {row.get('Name')}"
+                + (f" (volumes {', '.join(claimed)})." if claimed else ".")
+            )
         for mount in mounts:
             if mount.get("Type") not in {"volume", "bind", "tmpfs"}:
                 raise ValueError("Service backing storage is unknown.")
             if mount.get("Type") == "bind" and overlaps_original(str(mount.get("Source", ""))):
-                raise ValueError("Original storage is referenced by a service.")
+                raise ValueError(
+                    f"Original storage is referenced by service {row.get('Name')}"
+                    f" (bind {mount.get('Source')})."
+                )
     volumes = inventory("volume", "ls", "--quiet")
     containers = inventory("ps", "-aq", "--no-trunc")
     volume_rows = metadata(volumes, "volume", "inspect", "--format", "{{json .}}", key="Name")
@@ -1063,7 +1072,10 @@ def first_empty_storage_snapshot(
             if mount.get("Type") == "tmpfs":
                 continue
             if mount.get("Name") in selected or overlaps_original(str(mount.get("Source", ""))):
-                raise ValueError("Original storage is referenced by a container.")
+                raise ValueError(
+                    f"Original storage is referenced by container {row.get('Name')}"
+                    f" ({mount.get('Type')} {mount.get('Name') or mount.get('Source')})."
+                )
     return {
         "volumes": volumes,
         "containers": rows,

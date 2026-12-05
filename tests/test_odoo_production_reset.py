@@ -13,7 +13,7 @@ from control_plane.contracts.backup_gate_record import BackupGateRecord
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
 from control_plane.contracts.release_tuple_record import ReleaseTupleRecord
 from control_plane.contracts.runtime_environment_record import RuntimeEnvironmentRecord
-from control_plane.dokploy import api
+from control_plane.dokploy import api, native_copy_stream
 from control_plane.odoo_first_empty_inputs import (
     FIRST_RELEASE_ABSENCE_SOURCE,
     resolve_first_empty_authority,
@@ -259,7 +259,7 @@ class NeverLiveStorageResetTests(unittest.TestCase):
                 self.docker.containers["other"]["Mounts"] = [
                     {"Type": "bind", "Source": str(source), "RW": True}
                 ]
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, "container other"):
                     self.run_reset()
         self.assertIn("db", self.docker.volumes)
 
@@ -597,6 +597,24 @@ class ProductionResetFlowTests(ResettableLaneFixture):
 
         with self.assertRaisesRegex(ValueError, rf"db \(context {self.context} ODOO_DB_VOLUME\)"):
             plan_reset(self.store, Path("/fictional"), self.request())
+
+        self.assertEqual(self.provider_writes, [])
+
+    def test_a_host_refusal_reaches_the_caller_with_its_reason(self) -> None:
+        def refuse(
+            *, payload: dict[str, object], receive: Callable[[dict[str, object]], None], **_: Any
+        ) -> None:
+            receive(
+                {
+                    "type": "complete",
+                    "binding": nonvalidating_compact_sorted_json_sha256(payload),
+                    "refused": "Original storage is referenced by container /backup-agent.",
+                }
+            )
+
+        with patch.object(native_copy_stream, "run_managed_server_program", side_effect=refuse):
+            with self.assertRaisesRegex(ValueError, "container /backup-agent"):
+                plan_reset(self.store, Path("/fictional"), self.request())
 
         self.assertEqual(self.provider_writes, [])
 
