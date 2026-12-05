@@ -12,6 +12,7 @@ from unittest.mock import patch
 from control_plane.contracts.backup_gate_record import BackupGateRecord
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
 from control_plane.contracts.release_tuple_record import ReleaseTupleRecord
+from control_plane.contracts.runtime_environment_record import RuntimeEnvironmentRecord
 from control_plane.dokploy import api
 from control_plane.odoo_first_empty_inputs import (
     FIRST_RELEASE_ABSENCE_SOURCE,
@@ -209,10 +210,15 @@ class NeverLiveStorageResetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_reset()
 
-    def test_reset_refuses_a_volume_recorded_for_another_lane(self) -> None:
-        self.docker.add_volume(f"{PROJECT}_shared")
+    def test_apply_refuses_a_volume_another_lane_claimed_after_review(self) -> None:
+        self.docker.add_volume(f"{PROJECT}_shared", labels={PROJECT_LABEL: PROJECT})
+        review = self.run_reset()
         with self.assertRaises(ValueError):
-            self.run_reset(foreign_volume_names=[f"{PROJECT}_shared"])
+            self.run_reset(
+                apply=True,
+                expected_inventory_sha256=review["inventory_sha256"],
+                foreign_volume_names=[f"{PROJECT}_shared"],
+            )
         self.assertIn(f"{PROJECT}_shared", self.docker.volumes)
 
     def test_a_volume_recreated_under_the_same_name_does_not_match_the_review(self) -> None:
@@ -578,6 +584,21 @@ class ProductionResetFlowTests(ResettableLaneFixture):
 
         self.assertEqual(self.provider_writes, [])
         self.assertTrue(self.stack_present)
+
+    def test_plan_names_the_runtime_record_that_claims_a_lane_volume(self) -> None:
+        self.store.write_runtime_environment_record(
+            RuntimeEnvironmentRecord(
+                scope="context",
+                context=self.context,
+                env={"ODOO_DB_VOLUME": "db"},
+                updated_at=self.target.updated_at,
+            )
+        )
+
+        with self.assertRaisesRegex(ValueError, rf"db \(context {self.context} ODOO_DB_VOLUME\)"):
+            plan_reset(self.store, Path("/fictional"), self.request())
+
+        self.assertEqual(self.provider_writes, [])
 
     def test_a_stale_review_is_not_applied(self) -> None:
         plan = plan_reset(self.store, Path("/fictional"), self.request())
