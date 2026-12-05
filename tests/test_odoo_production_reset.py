@@ -1,8 +1,10 @@
 import json
 import shutil
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from typing import Any
 import unittest
 from unittest.mock import patch
@@ -83,6 +85,8 @@ class FakeDocker:
             )
         if arguments[:2] == ("volume", "ls"):
             return "\n".join(self._selected(self.volumes, arguments))
+        if arguments[:2] == ("volume", "inspect") and arguments[3] == "{{json .Options}}":
+            return json.dumps(self.volumes[arguments[4]].get("Options"))
         if arguments[:2] == ("volume", "inspect"):
             return "\n".join(
                 json.dumps(
@@ -204,6 +208,24 @@ class NeverLiveStorageResetTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.run_reset()
 
+    def test_reset_refuses_a_prefix_volume_labelled_for_another_project(self) -> None:
+        self.docker.add_volume(f"{PROJECT}_reports", labels={PROJECT_LABEL: "other-prod"})
+        with self.assertRaises(ValueError):
+            self.run_reset()
+
+    def test_reset_refuses_another_container_that_binds_into_lane_storage(self) -> None:
+        for source in (
+            self.docker.volume_root / "db" / "_data",
+            self.compose_root / PROJECT / "code",
+        ):
+            with self.subTest(str(source)):
+                self.docker.containers["other"]["Mounts"] = [
+                    {"Type": "bind", "Source": str(source), "RW": True}
+                ]
+                with self.assertRaises(ValueError):
+                    self.run_reset()
+        self.assertIn("db", self.docker.volumes)
+
     def test_reset_refuses_a_lane_that_writes_data_outside_its_own_storage(self) -> None:
         self.docker.containers["web"]["Mounts"].append(
             {"Type": "bind", "Source": "/srv/shared-business-files", "RW": True}
@@ -302,6 +324,7 @@ class ResettableLaneFixture(FirstEmptyInputsFixture):
                 "provider_deployment_ids": [],
                 "provider_inputs_cleared": True,
                 "storage": {},
+                "observed_at": "2026-12-05T00:00:00Z",
                 "plan_sha256": "a" * 64,
                 "retired": {
                     "retired_at": "2026-12-05T00:00:00Z",
@@ -357,6 +380,15 @@ class ResettableLaneTests(ResettableLaneFixture):
         )
         with self.assertRaises(ValueError):
             require_resettable_lane(self.store, self.profile.product, self.context)
+
+    def test_a_product_with_an_accepted_release_is_not_reset(self) -> None:
+        with patch.object(
+            self.store,
+            "list_release_review_decision_records",
+            return_value=(SimpleNamespace(decision="accepted"),),
+        ):
+            with self.assertRaises(ValueError):
+                require_resettable_lane(self.store, self.profile.product, self.context)
 
     def test_retiring_records_clears_production_history_and_keeps_them_in_the_receipt(
         self,
@@ -432,11 +464,15 @@ class ProductionResetFlowTests(ResettableLaneFixture):
             **fields,
         )
 
-    def apply(self, reviewed: str) -> tuple[str, OdooProductionResetPlan]:
+    def apply(self, plan: OdooProductionResetPlan) -> tuple[str, OdooProductionResetPlan]:
         return apply_reset(
             self.store,
             Path("/fictional"),
-            self.request(mode="apply", reviewed_plan_sha256=reviewed),
+            self.request(
+                mode="apply",
+                reviewed_plan_sha256=plan.plan_sha256,
+                reviewed_observed_at=plan.observed_at,
+            ),
             retired_by="director-fixture",
             mutation=self.receipt("apply"),
         )
@@ -447,13 +483,14 @@ class ProductionResetFlowTests(ResettableLaneFixture):
         self.assertEqual(plan.provider_deployment_ids, ("starter-deploy",))
         self.assertEqual(plan.retired_record_ids["release_tuples"], ("starter-tuple",))
 
-        status, applied = self.apply(plan.plan_sha256)
+        status, applied = self.apply(plan)
 
         self.assertEqual(status, "written")
-        self.assertTrue(applied.empty_proved)
+        self.assertTrue(applied.applied)
         self.assertEqual(
             self.provider_writes,
             [
+                ("/api/compose.update", {"composeId": "compose-original", "autoDeploy": False}),
                 (
                     "/api/compose.update",
                     {
@@ -474,10 +511,26 @@ class ProductionResetFlowTests(ResettableLaneFixture):
         self.history.append({"deploymentId": "late-deploy", "status": "done"})
 
         with self.assertRaises(ValueError):
-            self.apply(plan.plan_sha256)
+            self.apply(plan)
 
         self.assertEqual(self.provider_writes, [])
         self.assertTrue(self.stack_present)
+
+    def test_a_stale_review_is_not_applied(self) -> None:
+        plan = plan_reset(self.store, Path("/fictional"), self.request())
+        stale = plan.model_copy(update={"observed_at": plan.observed_at - timedelta(minutes=6)})
+
+        with self.assertRaises(ValueError):
+            self.apply(stale)
+
+        self.assertEqual(self.provider_writes, [])
+        self.assertTrue(self.stack_present)
+
+    def test_a_lane_the_first_release_would_refuse_is_not_erased(self) -> None:
+        self.store.write_runtime_environment_record(self.runtime)
+
+        with self.assertRaises(ValueError):
+            plan_reset(self.store, Path("/fictional"), self.request())
 
     def test_a_running_provider_deployment_refuses_the_reset(self) -> None:
         self.history.append({"deploymentId": "running", "status": "running"})

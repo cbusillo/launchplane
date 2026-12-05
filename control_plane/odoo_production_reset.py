@@ -10,10 +10,10 @@ from pathlib import Path
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+import click
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
-from control_plane.contracts.release_review import AbsentProduction
 from control_plane.contracts.retired_production_records import (
     ProductionLaneRecords,
     RetiredProductionRecords,
@@ -26,14 +26,20 @@ from control_plane.odoo_first_empty_inputs import (
     OriginalLane,
     first_empty_storage_snapshot,
     first_empty_volume_names,
+    original_runtime_read_set,
     original_storage_volumes,
     qualify_first_empty_storage,
+    require_no_plaintext_runtime_credentials,
     require_unprotected_original_lane,
 )
 from control_plane.storage.postgres import DbOnlyMutationRequest, PostgresRecordStore
 
 ROUTE = "/v1/odoo-production-reset"
 STORAGE_PROGRAM_TIMEOUT_SECONDS = 300
+REVIEW_SECONDS = 300
+PROVIDER_FIELDS = frozenset(
+    {"composeId", "appName", "serverId", "env", "composeFile", "mounts", "autoDeploy"}
+)
 PROVIDER_PROJECT_PATTERN = r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}"
 
 
@@ -45,6 +51,7 @@ class OdooProductionResetRequest(BaseModel):
     mode: Literal["dry-run", "apply"] = "dry-run"
     reason: str = Field(min_length=1)
     reviewed_plan_sha256: str = Field(default="", pattern=r"^([a-f0-9]{64})?$")
+    reviewed_observed_at: AwareDatetime | None = None
 
 
 class ResetStorageInventory(BaseModel):
@@ -67,6 +74,7 @@ class OdooProductionResetPlan(BaseModel):
     provider_deployment_ids: tuple[str, ...]
     provider_inputs_cleared: bool
     storage: ResetStorageInventory
+    observed_at: AwareDatetime
     plan_sha256: str
     applied: bool = False
     empty_proved: bool = False
@@ -123,6 +131,16 @@ def never_live_storage_inventory(
         row = json.loads(docker("volume", "inspect", "--format", "{{json .}}", volume))
         if row.get("Driver") != "local" or row.get("Options") not in (None, {}):
             raise ValueError("A lane volume keeps data outside Docker's own storage.")
+        if (row.get("Labels") or {}).get("com.docker.compose.project", project) != project:
+            raise ValueError("A selected volume belongs to another project.")
+    lane_paths = (
+        project_root,
+        *(Path(info["DockerRootDir"]) / "volumes" / name for name in volumes),
+    )
+
+    def inside_lane_storage(value: str) -> bool:
+        path = Path(value).resolve()
+        return any(path == lane_path or lane_path in path.parents for lane_path in lane_paths)
 
     def lane_owned(mount: dict[str, Any]) -> bool:
         if mount.get("Type") == "tmpfs":
@@ -136,12 +154,22 @@ def never_live_storage_inventory(
         return False
 
     containers = sorted(docker("ps", "-aq", "--no-trunc", "--filter", label).splitlines())
-    if any(
-        user not in containers
-        for volume in volumes
-        for user in docker("ps", "-aq", "--no-trunc", "--filter", f"volume={volume}").splitlines()
-    ):
-        raise ValueError("Another project's container uses a lane volume.")
+    for other in sorted(set(docker("ps", "-aq", "--no-trunc").splitlines()) - set(containers)):
+        mounts = json.loads(
+            docker("inspect", "--type", "container", "--format", "{{json .Mounts}}", other)
+        )
+        if any(
+            mount.get("Name") in volumes
+            or (mount.get("Type") == "bind" and inside_lane_storage(mount.get("Source", "")))
+            for mount in mounts or []
+        ):
+            raise ValueError("Another project's container uses lane storage.")
+    for other_volume in sorted(existing - set(volumes)):
+        options = json.loads(
+            docker("volume", "inspect", "--format", "{{json .Options}}", other_volume)
+        )
+        if isinstance(options, dict) and inside_lane_storage(options.get("device") or "/dev/null"):
+            raise ValueError("Another volume aliases lane storage.")
     for container in containers:
         mounts = json.loads(
             docker("inspect", "--type", "container", "--format", "{{json .Mounts}}", container)
@@ -284,7 +312,6 @@ def launchplane_released_production(store: PostgresRecordStore, product: str, co
         )
         or any(
             decision.decision == "accepted"
-            and isinstance(decision.checklist.production, AbsentProduction)
             for decision in store.list_release_review_decision_records(product=product)
         )
         or any(
@@ -314,7 +341,8 @@ def read_provider_state(*, host: str, token: str, target_id: str) -> ProviderSta
     project = payload.get("appName")
     automatic = payload.get("autoDeploy")
     if (
-        payload.get("composeId") != target_id
+        not PROVIDER_FIELDS <= payload.keys()
+        or payload.get("composeId") != target_id
         or not isinstance(project, str)
         or re.fullmatch(PROVIDER_PROJECT_PATTERN, project) is None
         or payload.get("composeType", "docker-compose") != "docker-compose"
@@ -393,8 +421,16 @@ def _storage_spec(
 def observe_reset(
     store: PostgresRecordStore, root: Path, product: str, context: str
 ) -> ResetObservation:
+    from control_plane.odoo_first_release import first_release_recovery_backup_root
+
     lane = require_resettable_lane(store, product, context)
-    volumes = original_storage_volumes(store.list_runtime_environment_records(), context)
+    runtime = store.list_runtime_environment_records()
+    volumes = original_storage_volumes(runtime, context)
+    require_no_plaintext_runtime_credentials(original_runtime_read_set(runtime, context))
+    try:
+        first_release_recovery_backup_root(store, context)
+    except click.ClickException as error:
+        raise ValueError(f"The first release could not use this lane: {error.message}") from error
     host, token = source.read_dokploy_config(
         control_plane_root=root, database_url=store.database_url
     )
@@ -440,10 +476,11 @@ def _retired_record_ids(records: ProductionLaneRecords) -> dict[str, tuple[str, 
 
 
 def reset_plan(
-    product: str, context: str, observation: ResetObservation
+    product: str, context: str, observation: ResetObservation, observed_at: datetime
 ) -> OdooProductionResetPlan:
     digest = nonvalidating_compact_sorted_json_sha256(
         {
+            "observed_at": observed_at.isoformat(),
             "product": product,
             "context": context,
             "lane": _lane_fingerprint(observation.lane),
@@ -462,6 +499,7 @@ def reset_plan(
         provider_deployment_ids=observation.provider.deployment_ids,
         provider_inputs_cleared=observation.provider.inputs_cleared,
         storage=observation.storage,
+        observed_at=observed_at,
         plan_sha256=digest,
     )
 
@@ -520,22 +558,28 @@ def plan_reset(
 ) -> OdooProductionResetPlan:
     with reset_lock(store, request.product, request.context):
         observation = observe_reset(store, root, request.product, request.context)
-        plan = reset_plan(request.product, request.context, observation)
+        plan = reset_plan(request.product, request.context, observation, datetime.now(UTC))
         if reset_is_complete(observation):
             return prove_empty(store, root, plan)
         return plan
 
 
-def _clear_provider(*, host: str, token: str, observation: ResetObservation) -> None:
+def _update_compose(*, host: str, token: str, target_id: str, fields: api.JsonObject) -> None:
+    api.dokploy_request(
+        host=host,
+        token=token,
+        path="/api/compose.update",
+        method="POST",
+        payload={"composeId": target_id, **fields},
+    )
+
+
+def _remove_finished_history(*, host: str, token: str, observation: ResetObservation) -> None:
     target_id = observation.lane.target_id.target_id
-    if not observation.provider.inputs_cleared:
-        api.dokploy_request(
-            host=host,
-            token=token,
-            path="/api/compose.update",
-            method="POST",
-            payload={"composeId": target_id, "env": "", "composeFile": "", "autoDeploy": False},
-        )
+    if read_provider_state(host=host, token=token, target_id=target_id).deployment_ids != (
+        observation.provider.deployment_ids
+    ):
+        raise ValueError("Provider history changed during the reset.")
     for deployment_id in observation.provider.deployment_ids:
         api.dokploy_request(
             host=host,
@@ -549,6 +593,30 @@ def _clear_provider(*, host: str, token: str, observation: ResetObservation) -> 
         raise ValueError("The production compose did not clear.")
 
 
+def _reviewed_observation(
+    store: PostgresRecordStore, root: Path, request: OdooProductionResetRequest
+) -> tuple[ResetObservation, OdooProductionResetPlan]:
+    observed_at = request.reviewed_observed_at
+    if (
+        observed_at is None
+        or not 0 <= (datetime.now(UTC) - observed_at).total_seconds() < REVIEW_SECONDS
+    ):
+        raise ValueError("The reset review is missing or stale; run a fresh dry run.")
+    observation = observe_reset(store, root, request.product, request.context)
+    plan = reset_plan(request.product, request.context, observation, observed_at)
+    if plan.plan_sha256 != request.reviewed_plan_sha256:
+        raise ValueError("The production lane changed after review.")
+    return observation, plan
+
+
+def _require_unchanged_lane(
+    store: PostgresRecordStore, request: OdooProductionResetRequest, observation: ResetObservation
+) -> None:
+    current = require_resettable_lane(store, request.product, request.context)
+    if _lane_fingerprint(current) != _lane_fingerprint(observation.lane):
+        raise ValueError("The production lane's records changed during the reset.")
+
+
 def apply_reset(
     store: PostgresRecordStore,
     root: Path,
@@ -558,13 +626,16 @@ def apply_reset(
     mutation: Callable[[OdooProductionResetPlan], DbOnlyMutationRequest],
 ) -> tuple[str, OdooProductionResetPlan]:
     with reset_lock(store, request.product, request.context):
-        observation = observe_reset(store, root, request.product, request.context)
-        plan = reset_plan(request.product, request.context, observation)
-        if plan.plan_sha256 != request.reviewed_plan_sha256:
-            raise ValueError("The production lane changed after review.")
+        observation, plan = _reviewed_observation(store, root, request)
+        target_id = observation.lane.target_id.target_id
         host, token = source.read_dokploy_config(
             control_plane_root=root, database_url=store.database_url
         )
+        if observation.provider.configuration["automatic_deployment"]:
+            _update_compose(
+                host=host, token=token, target_id=target_id, fields={"autoDeploy": False}
+            )
+        _require_unchanged_lane(store, request, observation)
         run_storage_program(
             host=host,
             token=token,
@@ -575,7 +646,16 @@ def apply_reset(
                 expected_inventory_sha256=observation.storage_inventory_sha256,
             ),
         )
-        _clear_provider(host=host, token=token, observation=observation)
+        _require_unchanged_lane(store, request, observation)
+        if not observation.provider.inputs_cleared:
+            _update_compose(
+                host=host,
+                token=token,
+                target_id=target_id,
+                fields={"env": "", "composeFile": "", "autoDeploy": False},
+            )
+        _remove_finished_history(host=host, token=token, observation=observation)
+        _require_unchanged_lane(store, request, observation)
         applied = plan.model_copy(
             update={
                 "applied": True,
@@ -591,6 +671,4 @@ def apply_reset(
         status, _ = store.retire_production_lane_records(
             context=request.context, expected=observation.records, mutation=mutation(applied)
         )
-        if status != "written":
-            return status, applied
-        return status, prove_empty(store, root, applied)
+        return status, applied

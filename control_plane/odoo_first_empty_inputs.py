@@ -189,6 +189,31 @@ def original_storage_volumes(
     return volumes
 
 
+def original_runtime_read_set(
+    runtime: tuple[RuntimeEnvironmentRecord, ...], context: str
+) -> RuntimeEnvironmentSetExpectation:
+    read_set = RuntimeEnvironmentSetExpectation(
+        contexts=(context,),
+        instances=((context, "prod"),),
+        include_global=True,
+        records=runtime,
+    )
+    return read_set.model_copy(
+        update={"records": tuple(record for record in runtime if read_set.includes(record))}
+    )
+
+
+def require_no_plaintext_runtime_credentials(read_set: RuntimeEnvironmentSetExpectation) -> None:
+    if any(
+        plain_setting_looks_like_credential(key, str(value))
+        for record in read_set.records
+        for key, value in record.env.items()
+    ):
+        raise ValueError(
+            "Move credential-shaped runtime settings through the existing managed-secret route first."
+        )
+
+
 def resolve_first_empty_authority(
     store: PostgresRecordStore,
     product: str,
@@ -240,25 +265,9 @@ def resolve_first_empty_authority(
         )
         for selected_context in ("", context)
     )
-    runtime_read_set = RuntimeEnvironmentSetExpectation(
-        contexts=(context,),
-        instances=((context, "prod"),),
-        include_global=True,
-        records=runtime,
-    )
-    runtime_read_set = runtime_read_set.model_copy(
-        update={
-            "records": tuple(record for record in runtime if runtime_read_set.includes(record)),
-        }
-    )
-    if inverse_decision is None and any(
-        plain_setting_looks_like_credential(key, str(value))
-        for record in runtime_read_set.records
-        for key, value in record.env.items()
-    ):
-        raise ValueError(
-            "Move credential-shaped runtime settings through the existing managed-secret route first."
-        )
+    runtime_read_set = original_runtime_read_set(runtime, context)
+    if inverse_decision is None:
+        require_no_plaintext_runtime_credentials(runtime_read_set)
     bundle = ProductAuthorityBundle(
         expected_product_profiles=(profile,),
         expected_dokploy_targets=(target,),

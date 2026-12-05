@@ -149,6 +149,13 @@ def _first_release_production(
     store: PostgresRecordStore, product: str, context: str
 ) -> AbsentProduction:
     authority = resolve_first_empty_authority(store, product, context, allow_release_history=True)
+    return AbsentProduction(
+        authority_sha256=authority.fingerprint(),
+        recovery_backup_root=first_release_recovery_backup_root(store, context),
+    )
+
+
+def first_release_recovery_backup_root(store: PostgresRecordStore, context: str) -> str:
     from control_plane.workflows.odoo_stable_target_replacement import (
         _resolve_recorded_runtime_values,
     )
@@ -156,9 +163,7 @@ def _first_release_production(
 
     runtime = _resolve_recorded_runtime_values(record_store=store, context=context, instance="prod")
     paths = odoo_backup_paths_from_runtime(runtime_values=runtime, backup_record_id="first-release")
-    return AbsentProduction(
-        authority_sha256=authority.fingerprint(), recovery_backup_root=paths["backup_root"]
-    )
+    return paths["backup_root"]
 
 
 def first_release_backup_runtime(
