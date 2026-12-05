@@ -20,6 +20,7 @@ from control_plane.contracts.retired_production_records import (
     RetiredProductionRecords,
 )
 from control_plane.docker_errors import docker_daemon_authorization_denied
+from control_plane.runtime_platform_credentials import plain_setting_looks_like_credential
 from control_plane.dokploy import api, native_copy_stream, source
 from control_plane.generic_web_testing_exclusion import require_quiescent_testing_provider_work
 from control_plane.odoo_first_empty_inputs import (
@@ -491,7 +492,8 @@ def require_no_foreign_volume_claims(
     runtime: tuple[RuntimeEnvironmentRecord, ...], context: str, volumes: tuple[str, ...]
 ) -> None:
     claims = sorted(
-        f"{name} ({record.scope} {record.context or 'global'}"
+        f"{'[withheld]' if plain_setting_looks_like_credential(key, name) else name}"
+        f" ({record.scope} {record.context or 'global'}"
         f"{'/' + record.instance if record.instance else ''} {key})"
         for record in runtime
         if (record.scope, record.context, record.instance) != ("instance", context, "prod")
