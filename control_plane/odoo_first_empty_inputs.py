@@ -18,7 +18,10 @@ from control_plane.contracts.deploy_target import ProviderTargetRecord
 from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
 from control_plane.contracts.release_review import AbsentProduction, ReleaseReviewDecisionRecord
-from control_plane.contracts.runtime_environment_record import RuntimeEnvironmentRecord
+from control_plane.contracts.runtime_environment_record import (
+    RuntimeEnvironmentRecord,
+    ScalarValue,
+)
 from control_plane.contracts.product_profile_record import (
     FRESH_TESTING_LOCAL_CREDENTIAL_KEYS,
     LaunchplaneProductProfileRecord,
@@ -191,11 +194,15 @@ def other_lane_volume_names(
         for record in runtime
         if record != lane
         for key, value in record.env.items()
-        if key.endswith("_VOLUME")
-        for name in (
-            (str(value), f"{value}-filestore") if key == "ODOO_DATA_VOLUME" else (str(value),)
-        )
+        for name in volume_claim_names(key, value)
     )
+
+
+def volume_claim_names(key: str, value: ScalarValue) -> tuple[str, ...]:
+    if not key.endswith("_VOLUME"):
+        return ()
+    name = f"{value}"
+    return (name, f"{name}-filestore") if key == "ODOO_DATA_VOLUME" else (name,)
 
 
 def original_runtime_read_set(

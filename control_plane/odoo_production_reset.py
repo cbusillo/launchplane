@@ -14,6 +14,7 @@ import click
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
+from control_plane.contracts.runtime_environment_record import RuntimeEnvironmentRecord
 from control_plane.contracts.retired_production_records import (
     ProductionLaneRecords,
     RetiredProductionRecords,
@@ -30,6 +31,7 @@ from control_plane.odoo_first_empty_inputs import (
     original_runtime_read_set,
     original_storage_volumes,
     other_lane_volume_names,
+    volume_claim_names,
     qualify_first_empty_storage,
     require_no_plaintext_runtime_credentials,
     require_unprotected_original_lane,
@@ -127,7 +129,7 @@ def never_live_storage_inventory(
         (set(first_empty_volume_names(spec["volumes"])) & existing)
         | set(docker("volume", "ls", "--quiet", "--filter", label).splitlines())
     )
-    if set(volumes) & set(spec["foreign_volume_names"]):
+    if spec["apply"] and set(volumes) & set(spec["foreign_volume_names"]):
         raise ValueError("A selected volume is recorded for another lane.")
     first_empty_storage_snapshot(
         docker,
@@ -472,7 +474,7 @@ def observe_reset(
         server=provider.server,
         spec=_storage_spec(provider, volumes, foreign_volume_names),
     )
-    return ResetObservation(
+    observation = ResetObservation(
         lane=lane,
         volumes=volumes,
         foreign_volume_names=foreign_volume_names,
@@ -481,6 +483,28 @@ def observe_reset(
         storage=ResetStorageInventory.model_validate(frame["inventory"]),
         storage_inventory_sha256=_inventory_sha256(frame),
     )
+    require_no_foreign_volume_claims(runtime, context, observation.storage.volumes)
+    return observation
+
+
+def require_no_foreign_volume_claims(
+    runtime: tuple[RuntimeEnvironmentRecord, ...], context: str, volumes: tuple[str, ...]
+) -> None:
+    claims = sorted(
+        f"{name} ({record.scope} {record.context or 'global'}"
+        f"{'/' + record.instance if record.instance else ''} {key})"
+        for record in runtime
+        if (record.scope, record.context, record.instance) != ("instance", context, "prod")
+        for key, value in record.env.items()
+        for name in volume_claim_names(key, value)
+        if name in volumes
+    )
+    if claims:
+        raise ValueError(
+            "Volumes on this lane's host are named by other runtime records: "
+            + "; ".join(claims)
+            + "."
+        )
 
 
 def _lane_fingerprint(lane: OriginalLane) -> str:
