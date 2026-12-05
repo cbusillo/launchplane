@@ -244,6 +244,18 @@ def first_production_target_lock_name(context: str) -> str:
 def require_no_unresolved_production_setup(
     record_store: PostgresRecordStore, *, context: str, target_id: str, own_record_id: str = ""
 ) -> None:
+    require_no_held_production_target_work(
+        record_store, context=context, target_id=target_id, own_record_id=own_record_id
+    )
+    if record_store.list_odoo_stable_target_replacement_operation_records(
+        context_name=context, instance_name="prod"
+    ):
+        raise ValueError("An existing production operation requires its original lifecycle.")
+
+
+def require_no_held_production_target_work(
+    record_store: PostgresRecordStore, *, context: str, target_id: str, own_record_id: str = ""
+) -> None:
     for row in record_store.list_held_provider_target_reservations():
         if row.record_id == own_record_id:
             continue
@@ -254,10 +266,6 @@ def require_no_unresolved_production_setup(
             and origin.origin.target_id == target_id
         ):
             raise ValueError("An original setup or physical-target operation is unresolved.")
-    if record_store.list_odoo_stable_target_replacement_operation_records(
-        context_name=context, instance_name="prod"
-    ):
-        raise ValueError("An existing production operation requires its original lifecycle.")
 
 
 def require_first_production_target_creation(

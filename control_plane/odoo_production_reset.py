@@ -278,7 +278,8 @@ print(sys.argv[2] + json.dumps(result), flush=True)
 
 
 def require_resettable_lane(store: PostgresRecordStore, product: str, context: str) -> OriginalLane:
-    from control_plane.dokploy_target_setup_http import require_no_unresolved_production_setup
+    from control_plane.dokploy_target_setup_http import require_no_held_production_target_work
+    from control_plane.odoo_stable_lane import ODOO_STABLE_LANE_BLOCKING_STATUSES
 
     original = require_unprotected_original_lane(store, product, context)
     lane = next(
@@ -294,9 +295,13 @@ def require_resettable_lane(store: PostgresRecordStore, product: str, context: s
         raise ValueError("Only a never-live production lane recorded as resettable can be reset.")
     if launchplane_released_production(store, product, context):
         raise ValueError("A Launchplane release owns this production lane.")
-    require_no_unresolved_production_setup(
+    require_no_held_production_target_work(
         store, context=context, target_id=original.target_id.target_id
     )
+    if store.list_odoo_stable_target_replacement_operation_records(
+        context_name=context, instance_name="prod", statuses=ODOO_STABLE_LANE_BLOCKING_STATUSES
+    ):
+        raise ValueError("An unfinished production operation still owns this lane.")
     return original
 
 

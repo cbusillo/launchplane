@@ -99,8 +99,9 @@ Director agent runs a dry run, then within five minutes applies its
 `reviewed_observed_at`, with an `Idempotency-Key`. The reset refuses a lane
 that is Live or not recorded `prelaunch`, whose data authority is not
 `resettable` with `empty` rebuilds allowed, that is protected (staff hold,
-recorded use, only-copy data, shared resources or ownership), or whose product
-has any accepted release or Launchplane release operation. It refuses storage
+recorded use, only-copy data, shared resources or ownership), whose product
+has any accepted release or Launchplane release operation, or that an
+unfinished production operation still owns. Finished operation history stays. It refuses storage
 that another project uses, labels or binds into, containers that write outside
 the lane's own volumes and project directory, a Swarm stack, Dokploy mounts, a
 running provider deployment, and a lane the first release would refuse for its
