@@ -394,11 +394,11 @@ OPERATION_SPECS = (
     OperationSpec(
         "POST",
         ODOO_PRODUCTION_RESET_ROUTE,
-        "Reset a never-live, resettable Odoo production lane to empty: remove its stack and storage, clear its Compose inputs and finished provider history, retire its records into an archive, and prove the first-release branch qualifies. Refuses a live, protected or Launchplane-released lane.",
+        "Reset a never-live, resettable Odoo production lane to empty so its first accepted release can start: remove its stack and storage, clear its Compose inputs and finished provider history, and retire its records into the reset's receipt. Apply within five minutes of the reviewed dry run, sending its plan_sha256 and observed_at; a later dry run reports empty_proved. Refuses a live, protected or released lane.",
         ("service_api", "generic_caller"),
         ("dry-run", "apply"),
         "apply",
-        ("reviewed_plan_sha256",),
+        ("reviewed_plan_sha256", "reviewed_observed_at"),
     ),
     OperationSpec(
         "POST",

@@ -935,7 +935,7 @@
         ],
         "operation_id": "reset_never_live_odoo_production",
         "path": "/v1/odoo-production-reset",
-        "purpose": "Reset a never-live, resettable Odoo production lane to empty: remove its stack and storage, clear its Compose inputs and finished provider history, retire its records into an archive, and prove the first-release branch qualifies. Refuses a live, protected or Launchplane-released lane.",
+        "purpose": "Reset a never-live, resettable Odoo production lane to empty so its first accepted release can start: remove its stack and storage, clear its Compose inputs and finished provider history, and retire its records into the reset's receipt. Apply within five minutes of the reviewed dry run, sending its plan_sha256 and observed_at; a later dry run reports empty_proved. Refuses a live, protected or released lane.",
         "response_statuses": [
           "202",
           "400",
@@ -945,7 +945,8 @@
           "503"
         ],
         "reviewed_evidence": [
-          "reviewed_plan_sha256"
+          "reviewed_plan_sha256",
+          "reviewed_observed_at"
         ],
         "schema_fingerprint_sha256": "7f48a61d4b980ed3e80c8e434408d1a55ff797016439d8b1c8c8672f7fc71acb",
         "supported_surfaces": [
@@ -1710,8 +1711,8 @@
   },
   "normalization_version": 1,
   "provenance": {
-    "source_commit_sha": "88dd0267f3fc773cfb93d61ce7b90d4375a6a6d4"
+    "source_commit_sha": "8d56e8a8337e3d211f67d57c931d2e143f28d535"
   },
   "schema_version": 1,
-  "semantic_digest_sha256": "71229df811e872c7ff15b4dd504e1ac49aa9401cefc666d0b8dd8ea3792bd7fd"
+  "semantic_digest_sha256": "8dde1741c3721a799e41939939574e31f972373c8d2bbc3269e89c3c4eba1f72"
 }

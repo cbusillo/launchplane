@@ -20,6 +20,7 @@ from control_plane.contracts.retired_production_records import (
 )
 from control_plane.docker_errors import docker_daemon_authorization_denied
 from control_plane.dokploy import api, native_copy_stream, source
+from control_plane.generic_web_testing_exclusion import require_quiescent_testing_provider_work
 from control_plane.odoo_first_empty_inputs import (
     FIRST_RELEASE_ABSENCE_SOURCE,
     FIRST_RELEASE_STOPPED_KEY,
@@ -28,6 +29,7 @@ from control_plane.odoo_first_empty_inputs import (
     first_empty_volume_names,
     original_runtime_read_set,
     original_storage_volumes,
+    other_lane_volume_names,
     qualify_first_empty_storage,
     require_no_plaintext_runtime_credentials,
     require_unprotected_original_lane,
@@ -59,8 +61,10 @@ class ResetStorageInventory(BaseModel):
 
     containers: tuple[str, ...] = ()
     volumes: tuple[str, ...] = ()
+    volume_created_at: dict[str, str] = Field(default_factory=dict)
     networks: tuple[str, ...] = ()
     project_directory: bool = False
+    project_directory_identity: tuple[int, ...] = ()
 
 
 class OdooProductionResetPlan(BaseModel):
@@ -96,6 +100,7 @@ class ProviderState:
 class ResetObservation:
     lane: OriginalLane
     volumes: tuple[str, ...]
+    foreign_volume_names: tuple[str, ...]
     records: ProductionLaneRecords
     provider: ProviderState
     storage: ResetStorageInventory
@@ -103,44 +108,41 @@ class ResetObservation:
 
 
 def never_live_storage_inventory(
-    docker: Callable[..., str], spec: dict[str, Any], *, compose_root: Path
+    docker: Callable[..., str],
+    spec: dict[str, Any],
+    *,
+    compose_root: Path,
+    read_swarm: Callable[[Callable[..., str]], list[dict[str, Any]]],
 ) -> dict[str, Any]:
     import json
+    import os
 
     project = spec["project"]
     if not isinstance(project, str) or re.fullmatch(PROVIDER_PROJECT_PATTERN, project) is None:
         raise ValueError("Invalid production project.")
-    storage_names = set(first_empty_volume_names(spec["volumes"]))
+    first_empty_storage_snapshot(
+        docker, spec, compose_root=compose_root, read_swarm=read_swarm, retiring=True
+    )
     label = f"label=com.docker.compose.project={project}"
     project_root = compose_root / project
-    if any(path.is_symlink() for path in (project_root, *project_root.parents)):
-        raise ValueError("Production project path is aliased.")
-    info = json.loads(docker("info", "--format", "{{json .}}"))
-    if info.get("Swarm", {}).get("LocalNodeState") == "active" and any(
-        name == project or name.startswith(project + "_")
-        for name in docker("service", "ls", "--format", "{{.Name}}").splitlines()
-    ):
-        raise ValueError("Stack services are outside the never-live reset.")
     existing = set(docker("volume", "ls", "--quiet").splitlines())
     volumes = sorted(
-        (storage_names & existing)
+        (set(first_empty_volume_names(spec["volumes"])) & existing)
         | set(docker("volume", "ls", "--quiet", "--filter", label).splitlines())
         | {name for name in existing if name.startswith(project + "_")}
     )
+    if set(volumes) & set(spec["foreign_volume_names"]):
+        raise ValueError("A selected volume is recorded for another lane.")
+    created: dict[str, str] = {}
     for volume in volumes:
         row = json.loads(docker("volume", "inspect", "--format", "{{json .}}", volume))
-        if row.get("Driver") != "local" or row.get("Options") not in (None, {}):
-            raise ValueError("A lane volume keeps data outside Docker's own storage.")
-        if (row.get("Labels") or {}).get("com.docker.compose.project", project) != project:
-            raise ValueError("A selected volume belongs to another project.")
-    lane_paths = (
-        project_root,
-        *(Path(info["DockerRootDir"]) / "volumes" / name for name in volumes),
-    )
-
-    def inside_lane_storage(value: str) -> bool:
-        path = Path(value).resolve()
-        return any(path == lane_path or lane_path in path.parents for lane_path in lane_paths)
+        if (
+            row.get("Driver") != "local"
+            or row.get("Options") not in (None, {})
+            or (row.get("Labels") or {}).get("com.docker.compose.project", project) != project
+        ):
+            raise ValueError("A selected volume is not plain lane storage.")
+        created[volume] = str(row.get("CreatedAt", ""))
 
     def lane_owned(mount: dict[str, Any]) -> bool:
         if mount.get("Type") == "tmpfs":
@@ -154,33 +156,28 @@ def never_live_storage_inventory(
         return False
 
     containers = sorted(docker("ps", "-aq", "--no-trunc", "--filter", label).splitlines())
-    for other in sorted(set(docker("ps", "-aq", "--no-trunc").splitlines()) - set(containers)):
-        mounts = json.loads(
-            docker("inspect", "--type", "container", "--format", "{{json .Mounts}}", other)
-        )
-        if any(
-            mount.get("Name") in volumes
-            or (mount.get("Type") == "bind" and inside_lane_storage(mount.get("Source", "")))
-            for mount in mounts or []
-        ):
-            raise ValueError("Another project's container uses lane storage.")
-    for other_volume in sorted(existing - set(volumes)):
-        options = json.loads(
-            docker("volume", "inspect", "--format", "{{json .Options}}", other_volume)
-        )
-        if isinstance(options, dict) and inside_lane_storage(options.get("device") or "/dev/null"):
-            raise ValueError("Another volume aliases lane storage.")
+    if any(
+        user not in containers
+        for volume in volumes
+        for user in docker("ps", "-aq", "--no-trunc", "--filter", f"volume={volume}").splitlines()
+    ):
+        raise ValueError("Another project's container uses a lane volume.")
     for container in containers:
         mounts = json.loads(
             docker("inspect", "--type", "container", "--format", "{{json .Mounts}}", container)
         )
         if not all(isinstance(mount, dict) and lane_owned(mount) for mount in mounts or []):
             raise ValueError("A lane container writes data outside the lane's own storage.")
+    directory = os.stat(project_root) if project_root.exists() else None
     return {
         "containers": containers,
         "volumes": volumes,
+        "volume_created_at": created,
         "networks": sorted(docker("network", "ls", "--quiet", "--filter", label).splitlines()),
-        "project_directory": project_root.exists(),
+        "project_directory": directory is not None,
+        "project_directory_identity": (
+            [directory.st_dev, directory.st_ino, directory.st_ctime_ns] if directory else []
+        ),
     }
 
 
@@ -194,7 +191,9 @@ def never_live_storage_reset(
 ) -> dict[str, object]:
     import shutil
 
-    inventory = never_live_storage_inventory(docker, spec, compose_root=compose_root)
+    inventory = never_live_storage_inventory(
+        docker, spec, compose_root=compose_root, read_swarm=read_swarm
+    )
     if not spec["apply"]:
         return {"inventory": inventory, "inventory_sha256": digest(inventory), "storage": ""}
     if digest(inventory) != spec["expected_inventory_sha256"]:
@@ -406,13 +405,18 @@ def _inventory_sha256(frame: dict[str, object]) -> str:
 
 
 def _storage_spec(
-    provider: ProviderState, volumes: tuple[str, ...], *, expected_inventory_sha256: str = ""
+    provider: ProviderState,
+    volumes: tuple[str, ...],
+    foreign_volume_names: tuple[str, ...],
+    *,
+    expected_inventory_sha256: str = "",
 ) -> dict[str, object]:
     return {
         "target_id": provider.configuration["target_id"],
         "project": provider.project,
         "server": provider.server,
         "volumes": volumes,
+        "foreign_volume_names": foreign_volume_names,
         "apply": bool(expected_inventory_sha256),
         "expected_inventory_sha256": expected_inventory_sha256,
     }
@@ -426,6 +430,19 @@ def observe_reset(
     lane = require_resettable_lane(store, product, context)
     runtime = store.list_runtime_environment_records()
     volumes = original_storage_volumes(runtime, context)
+    foreign_volume_names = tuple(
+        sorted(
+            other_lane_volume_names(
+                runtime,
+                next(
+                    record
+                    for record in runtime
+                    if (record.scope, record.context, record.instance)
+                    == ("instance", context, "prod")
+                ),
+            )
+        )
+    )
     require_no_plaintext_runtime_credentials(original_runtime_read_set(runtime, context))
     try:
         first_release_recovery_backup_root(store, context)
@@ -436,11 +453,15 @@ def observe_reset(
     )
     provider = read_provider_state(host=host, token=token, target_id=lane.target_id.target_id)
     frame = run_storage_program(
-        host=host, token=token, server=provider.server, spec=_storage_spec(provider, volumes)
+        host=host,
+        token=token,
+        server=provider.server,
+        spec=_storage_spec(provider, volumes, foreign_volume_names),
     )
     return ResetObservation(
         lane=lane,
         volumes=volumes,
+        foreign_volume_names=foreign_volume_names,
         records=store.read_production_lane_records(context),
         provider=provider,
         storage=ResetStorageInventory.model_validate(frame["inventory"]),
@@ -574,6 +595,18 @@ def _update_compose(*, host: str, token: str, target_id: str, fields: api.JsonOb
     )
 
 
+def _require_provider_unchanged(*, host: str, token: str, observation: ResetObservation) -> None:
+    current = read_provider_state(
+        host=host, token=token, target_id=observation.lane.target_id.target_id
+    )
+    if (
+        current.configuration
+        != {**observation.provider.configuration, "automatic_deployment": False}
+        or current.deployment_ids != observation.provider.deployment_ids
+    ):
+        raise ValueError("The production compose changed during the reset.")
+
+
 def _remove_finished_history(*, host: str, token: str, observation: ResetObservation) -> None:
     target_id = observation.lane.target_id.target_id
     if read_provider_state(host=host, token=token, target_id=target_id).deployment_ids != (
@@ -589,7 +622,12 @@ def _remove_finished_history(*, host: str, token: str, observation: ResetObserva
             payload={"deploymentId": deployment_id},
         )
     after = read_provider_state(host=host, token=token, target_id=target_id)
-    if not after.inputs_cleared or after.deployment_ids:
+    if (
+        not after.inputs_cleared
+        or after.deployment_ids
+        or (after.project, after.server)
+        != (observation.provider.project, observation.provider.server)
+    ):
         raise ValueError("The production compose did not clear.")
 
 
@@ -635,6 +673,8 @@ def apply_reset(
             _update_compose(
                 host=host, token=token, target_id=target_id, fields={"autoDeploy": False}
             )
+        require_quiescent_testing_provider_work(host=host, token=token, target_id=target_id)
+        _require_provider_unchanged(host=host, token=token, observation=observation)
         _require_unchanged_lane(store, request, observation)
         run_storage_program(
             host=host,
@@ -643,9 +683,11 @@ def apply_reset(
             spec=_storage_spec(
                 observation.provider,
                 observation.volumes,
+                observation.foreign_volume_names,
                 expected_inventory_sha256=observation.storage_inventory_sha256,
             ),
         )
+        _require_provider_unchanged(host=host, token=token, observation=observation)
         _require_unchanged_lane(store, request, observation)
         if not observation.provider.inputs_cleared:
             _update_compose(

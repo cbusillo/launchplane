@@ -136,6 +136,7 @@ class NeverLiveStorageResetTests(unittest.TestCase):
         self.spec: dict[str, Any] = {
             "project": PROJECT,
             "volumes": ["db", "data", "logs"],
+            "foreign_volume_names": ["other-db", "other-db-filestore"],
             "apply": False,
             "expected_inventory_sha256": "",
         }
@@ -207,6 +208,19 @@ class NeverLiveStorageResetTests(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             self.run_reset()
+
+    def test_reset_refuses_a_volume_recorded_for_another_lane(self) -> None:
+        self.docker.add_volume(f"{PROJECT}_shared")
+        with self.assertRaises(ValueError):
+            self.run_reset(foreign_volume_names=[f"{PROJECT}_shared"])
+        self.assertIn(f"{PROJECT}_shared", self.docker.volumes)
+
+    def test_a_volume_recreated_under_the_same_name_does_not_match_the_review(self) -> None:
+        review = self.run_reset()
+        self.docker.volumes["db"]["CreatedAt"] = "2026-12-05T12:00:00Z"
+        with self.assertRaises(ValueError):
+            self.run_reset(apply=True, expected_inventory_sha256=review["inventory_sha256"])
+        self.assertIn("web", self.docker.containers)
 
     def test_reset_refuses_a_prefix_volume_labelled_for_another_project(self) -> None:
         self.docker.add_volume(f"{PROJECT}_reports", labels={PROJECT_LABEL: "other-prod"})
@@ -445,7 +459,22 @@ class ProductionResetFlowTests(ResettableLaneFixture):
         self.provider_writes: list[tuple[str, dict[str, Any]]] = []
         self.enterContext(patch.object(api, "dokploy_request", side_effect=self.provider_write))
 
-    def provider_write(self, *, path: str, payload: dict[str, Any], **_: Any) -> None:
+    def provider_write(
+        self, *, path: str, method: str = "GET", payload: dict[str, Any] | None = None, **_: Any
+    ) -> object:
+        if path == "/api/deployment.allByType":
+            return [
+                {
+                    **row,
+                    "composeId": "compose-original",
+                    "startedAt": "2026-07-29T20:59:36Z",
+                    "finishedAt": "2026-07-29T21:00:36Z",
+                }
+                for row in self.history
+            ]
+        if method == "GET":
+            return []
+        assert payload is not None
         self.provider_writes.append((path, payload))
         if path == "/api/compose.update":
             self.provider_payload.update(
@@ -455,6 +484,7 @@ class ProductionResetFlowTests(ResettableLaneFixture):
             self.history = [
                 row for row in self.history if row["deploymentId"] != payload["deploymentId"]
             ]
+        return None
 
     def request(self, **fields: Any) -> OdooProductionResetRequest:
         return OdooProductionResetRequest(

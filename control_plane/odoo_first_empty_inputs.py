@@ -177,16 +177,23 @@ def original_storage_volumes(
     if (
         len(set(volumes)) != len(keys)
         or any(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", name) is None for name in volumes)
-        or any(
-            value in volumes
-            for record in runtime
-            if record != exact[0]
-            for key, value in record.env.items()
-            if key.endswith("_VOLUME")
-        )
+        or set(first_empty_volume_names(volumes)) & other_lane_volume_names(runtime, exact[0])
     ):
         raise ValueError("Original storage intent is missing or shared with another lane.")
     return volumes
+
+
+def other_lane_volume_names(
+    runtime: tuple[RuntimeEnvironmentRecord, ...], lane: RuntimeEnvironmentRecord
+) -> frozenset[str]:
+    return frozenset(
+        name
+        for record in runtime
+        if record != lane
+        for key, value in record.env.items()
+        if key.endswith("_VOLUME")
+        for name in (str(value), f"{value}-filestore")
+    )
 
 
 def original_runtime_read_set(
@@ -759,6 +766,7 @@ def first_empty_storage_snapshot(
     *,
     compose_root: Path,
     read_swarm: Callable[[Callable[..., str]], list[dict[str, Any]]],
+    retiring: bool = False,
 ) -> dict[str, object]:
     import os
     import stat
@@ -821,7 +829,7 @@ def first_empty_storage_snapshot(
     if any(path.is_symlink() for path in (project_root, *project_root.parents)):
         raise ValueError("Original project path is aliased.")
     project_files = {}
-    if project_root.exists():
+    if project_root.exists() and not retiring:
         if not project_root.is_dir():
             raise ValueError("Original project has retained files.")
         entries = sorted(path.name for path in project_root.iterdir())
@@ -967,8 +975,15 @@ def first_empty_storage_snapshot(
             row.get("Name") != name
             or not isinstance(labels, dict)
             or not isinstance(options, dict)
-            or labels.get("com.docker.compose.project") == project
-            or name.startswith(project + "_")
+            or (
+                not retiring
+                and (
+                    labels.get("com.docker.compose.project") == project
+                    or name.startswith(project + "_")
+                )
+            )
+            or labels.get("com.docker.compose.project", project) != project
+            and name.startswith(project + "_")
             or (
                 str(options.get("device", "")).startswith("/")
                 and overlaps_original(str(options["device"]))
@@ -991,11 +1006,18 @@ def first_empty_storage_snapshot(
             row.get("Name") != name
             or row.get("Driver") != "local"
             or row.get("Options") not in (None, {})
-            or row.get("Labels") not in (None, {})
+            or (
+                row.get("Labels") not in (None, {})
+                and not (
+                    retiring
+                    and isinstance(row.get("Labels"), dict)
+                    and row["Labels"].get("com.docker.compose.project") == project
+                )
+            )
             or row.get("Mountpoint") != str(backing)
             or any(path.is_symlink() for path in (directory, backing))
             or not backing.is_dir()
-            or any(backing.iterdir())
+            or (not retiring and any(backing.iterdir()))
         ):
             raise ValueError("Original storage is nonempty, aliased or unavailable.")
         storage_stat = backing.stat()
@@ -1022,7 +1044,11 @@ def first_empty_storage_snapshot(
         if not isinstance(row.get("Mounts"), list):
             raise ValueError("Container storage inventory is incomplete.")
         labels = row.get("Labels") or {}
-        if not isinstance(labels, dict) or labels.get("com.docker.compose.project") == project:
+        if not isinstance(labels, dict):
+            raise ValueError("Container ownership is unknown.")
+        if labels.get("com.docker.compose.project") == project:
+            if retiring:
+                continue
             raise ValueError("Original project is in use.")
         for mount in row["Mounts"]:
             if not isinstance(mount, dict) or mount.get("Type") not in {"volume", "bind", "tmpfs"}:
