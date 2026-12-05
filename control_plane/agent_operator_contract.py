@@ -22,6 +22,7 @@ from control_plane.contracts.disposable_lane import (
 from control_plane.merge_train_policy_operations import MERGE_TRAIN_OPERATIONAL_POLICY_ROUTE
 from control_plane.testing_generation_retirement import ROUTE as TESTING_GENERATION_RETIREMENT_ROUTE
 from control_plane.testing_address import ROUTE as TESTING_ADDRESS_ROUTE
+from control_plane.odoo_production_reset import ROUTE as ODOO_PRODUCTION_RESET_ROUTE
 from control_plane.testing_lane_aliases import ROUTE as TESTING_LANE_ALIASES_ROUTE
 from control_plane.generic_web_deploy_recovery_http import (
     GENERIC_WEB_DEPLOY_RECOVERY_DRY_RUN_ROUTE,
@@ -389,6 +390,15 @@ OPERATION_SPECS = (
         ("dry-run", "apply"),
         "apply",
         ("reviewed_plan_sha256",),
+    ),
+    OperationSpec(
+        "POST",
+        ODOO_PRODUCTION_RESET_ROUTE,
+        "Reset a never-live, resettable Odoo production lane to empty so its first accepted release can start: remove its stack and storage, clear its Compose inputs and finished provider history, and retire its records into the reset's receipt. Apply within five minutes of the reviewed dry run, sending its plan_sha256 and observed_at; a later dry run reports empty_proved. Refuses a live, protected or released lane.",
+        ("service_api", "generic_caller"),
+        ("dry-run", "apply"),
+        "apply",
+        ("reviewed_plan_sha256", "reviewed_observed_at"),
     ),
     OperationSpec(
         "POST",

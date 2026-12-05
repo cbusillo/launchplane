@@ -18,6 +18,7 @@ from control_plane.contracts.deploy_target import ProviderTargetRecord
 from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
 from control_plane.contracts.release_review import AbsentProduction, ReleaseReviewDecisionRecord
+from control_plane.contracts.runtime_environment_record import RuntimeEnvironmentRecord
 from control_plane.contracts.product_profile_record import (
     FRESH_TESTING_LOCAL_CREDENTIAL_KEYS,
     LaunchplaneProductProfileRecord,
@@ -97,18 +98,17 @@ class QualifiedFirstEmptyInputs:
             raise ValueError("First-empty qualification is stale or belongs to another target.")
 
 
-def resolve_first_empty_authority(
-    store: PostgresRecordStore,
-    product: str,
-    context: str,
-    *,
-    pending_deployment: DeploymentRecord | None = None,
-    release_decision: ReleaseReviewDecisionRecord | None = None,
-    inverse_decision: ReleaseReviewDecisionRecord | None = None,
-    allow_release_history: bool = False,
-) -> FirstEmptyAuthority:
-    if release_decision is not None and inverse_decision is not None:
-        raise ValueError("Forward and inverse authority are separate release boundaries.")
+@dataclass(frozen=True)
+class OriginalLane:
+    profile: LaunchplaneProductProfileRecord
+    target: DokployTargetRecord
+    target_id: DokployTargetIdRecord
+    provider: ProviderTargetRecord
+
+
+def require_unprotected_original_lane(
+    store: PostgresRecordStore, product: str, context: str
+) -> OriginalLane:
     profile = store.read_product_profile_record(product)
     lane = next(
         (lane for lane in profile.lanes if (lane.context, lane.instance) == (context, "prod")), None
@@ -159,6 +159,89 @@ def resolve_first_empty_authority(
         or safety.production_resources in {"shared", "separation_ready"}
     ):
         raise ValueError("Recorded data, use or custody protects this target.")
+    return OriginalLane(profile, target, target_id, provider)
+
+
+def original_storage_volumes(
+    runtime: tuple[RuntimeEnvironmentRecord, ...], context: str
+) -> tuple[str, ...]:
+    exact = [
+        record
+        for record in runtime
+        if (record.scope, record.context, record.instance) == ("instance", context, "prod")
+    ]
+    if len(exact) != 1:
+        raise ValueError("Record the original lane's runtime storage intent first.")
+    keys = ("ODOO_DB_VOLUME", "ODOO_DATA_VOLUME", "ODOO_LOG_VOLUME")
+    volumes = tuple(str(exact[0].env.get(key, "")) for key in keys)
+    if (
+        len(set(volumes)) != len(keys)
+        or any(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", name) is None for name in volumes)
+        or set(first_empty_volume_names(volumes)) & other_lane_volume_names(runtime, exact[0])
+    ):
+        raise ValueError("Original storage intent is missing or shared with another lane.")
+    return volumes
+
+
+def other_lane_volume_names(
+    runtime: tuple[RuntimeEnvironmentRecord, ...], lane: RuntimeEnvironmentRecord
+) -> frozenset[str]:
+    return frozenset(
+        name
+        for record in runtime
+        if record != lane
+        for key, value in record.env.items()
+        if key.endswith("_VOLUME")
+        for name in (
+            (str(value), f"{value}-filestore") if key == "ODOO_DATA_VOLUME" else (str(value),)
+        )
+    )
+
+
+def original_runtime_read_set(
+    runtime: tuple[RuntimeEnvironmentRecord, ...], context: str
+) -> RuntimeEnvironmentSetExpectation:
+    read_set = RuntimeEnvironmentSetExpectation(
+        contexts=(context,),
+        instances=((context, "prod"),),
+        include_global=True,
+        records=runtime,
+    )
+    return read_set.model_copy(
+        update={"records": tuple(record for record in runtime if read_set.includes(record))}
+    )
+
+
+def require_no_plaintext_runtime_credentials(read_set: RuntimeEnvironmentSetExpectation) -> None:
+    if any(
+        plain_setting_looks_like_credential(key, str(value))
+        for record in read_set.records
+        for key, value in record.env.items()
+    ):
+        raise ValueError(
+            "Move credential-shaped runtime settings through the existing managed-secret route first."
+        )
+
+
+def resolve_first_empty_authority(
+    store: PostgresRecordStore,
+    product: str,
+    context: str,
+    *,
+    pending_deployment: DeploymentRecord | None = None,
+    release_decision: ReleaseReviewDecisionRecord | None = None,
+    inverse_decision: ReleaseReviewDecisionRecord | None = None,
+    allow_release_history: bool = False,
+) -> FirstEmptyAuthority:
+    if release_decision is not None and inverse_decision is not None:
+        raise ValueError("Forward and inverse authority are separate release boundaries.")
+    original = require_unprotected_original_lane(store, product, context)
+    profile, target, target_id, provider = (
+        original.profile,
+        original.target,
+        original.target_id,
+        original.provider,
+    )
     decision = release_decision or inverse_decision
     if decision is not None:
         require_first_release_history(store, decision, context)
@@ -176,27 +259,7 @@ def resolve_first_empty_authority(
     ):
         raise ValueError("Production history requires the existing recovery or release route.")
     runtime = store.list_runtime_environment_records()
-    exact = [
-        record
-        for record in runtime
-        if (record.scope, record.context, record.instance) == ("instance", context, "prod")
-    ]
-    if len(exact) != 1:
-        raise ValueError("Record the original lane's runtime storage intent first.")
-    keys = ("ODOO_DB_VOLUME", "ODOO_DATA_VOLUME", "ODOO_LOG_VOLUME")
-    volumes = tuple(str(exact[0].env.get(key, "")) for key in keys)
-    if (
-        len(set(volumes)) != len(keys)
-        or any(re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", name) is None for name in volumes)
-        or any(
-            value in volumes
-            for record in runtime
-            if record != exact[0]
-            for key, value in record.env.items()
-            if key.endswith("_VOLUME")
-        )
-    ):
-        raise ValueError("Original storage intent is missing or shared with another lane.")
+    volumes = original_storage_volumes(runtime, context)
     deliveries = tuple(
         SecretDeliverySetExpectation(
             integration="runtime_environment",
@@ -211,25 +274,9 @@ def resolve_first_empty_authority(
         )
         for selected_context in ("", context)
     )
-    runtime_read_set = RuntimeEnvironmentSetExpectation(
-        contexts=(context,),
-        instances=((context, "prod"),),
-        include_global=True,
-        records=runtime,
-    )
-    runtime_read_set = runtime_read_set.model_copy(
-        update={
-            "records": tuple(record for record in runtime if runtime_read_set.includes(record)),
-        }
-    )
-    if inverse_decision is None and any(
-        plain_setting_looks_like_credential(key, str(value))
-        for record in runtime_read_set.records
-        for key, value in record.env.items()
-    ):
-        raise ValueError(
-            "Move credential-shaped runtime settings through the existing managed-secret route first."
-        )
+    runtime_read_set = original_runtime_read_set(runtime, context)
+    if inverse_decision is None:
+        require_no_plaintext_runtime_credentials(runtime_read_set)
     bundle = ProductAuthorityBundle(
         expected_product_profiles=(profile,),
         expected_dokploy_targets=(target,),
@@ -721,6 +768,7 @@ def first_empty_storage_snapshot(
     *,
     compose_root: Path,
     read_swarm: Callable[[Callable[..., str]], list[dict[str, Any]]],
+    retiring: bool = False,
 ) -> dict[str, object]:
     import os
     import stat
@@ -783,7 +831,7 @@ def first_empty_storage_snapshot(
     if any(path.is_symlink() for path in (project_root, *project_root.parents)):
         raise ValueError("Original project path is aliased.")
     project_files = {}
-    if project_root.exists():
+    if project_root.exists() and not retiring:
         if not project_root.is_dir():
             raise ValueError("Original project has retained files.")
         entries = sorted(path.name for path in project_root.iterdir())
@@ -851,6 +899,11 @@ def first_empty_storage_snapshot(
     if not volume_root.is_dir() or volume_root.is_symlink():
         raise ValueError("Docker volume storage is unavailable.")
     storage_names = first_empty_volume_names(names)
+    if retiring:
+        storage_names = (
+            *storage_names,
+            *sorted(set(spec["retiring_volumes"]) - set(storage_names)),
+        )
     paths = [volume_root / name for name in storage_names]
 
     def overlaps_original(value: str) -> bool:
@@ -953,11 +1006,18 @@ def first_empty_storage_snapshot(
             row.get("Name") != name
             or row.get("Driver") != "local"
             or row.get("Options") not in (None, {})
-            or row.get("Labels") not in (None, {})
+            or (
+                row.get("Labels") not in (None, {})
+                and not (
+                    retiring
+                    and isinstance(row.get("Labels"), dict)
+                    and row["Labels"].get("com.docker.compose.project") == project
+                )
+            )
             or row.get("Mountpoint") != str(backing)
             or any(path.is_symlink() for path in (directory, backing))
             or not backing.is_dir()
-            or any(backing.iterdir())
+            or (not retiring and any(backing.iterdir()))
         ):
             raise ValueError("Original storage is nonempty, aliased or unavailable.")
         storage_stat = backing.stat()
@@ -984,7 +1044,11 @@ def first_empty_storage_snapshot(
         if not isinstance(row.get("Mounts"), list):
             raise ValueError("Container storage inventory is incomplete.")
         labels = row.get("Labels") or {}
-        if not isinstance(labels, dict) or labels.get("com.docker.compose.project") == project:
+        if not isinstance(labels, dict):
+            raise ValueError("Container ownership is unknown.")
+        if labels.get("com.docker.compose.project") == project:
+            if retiring:
+                continue
             raise ValueError("Original project is in use.")
         for mount in row["Mounts"]:
             if not isinstance(mount, dict) or mount.get("Type") not in {"volume", "bind", "tmpfs"}:

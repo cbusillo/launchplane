@@ -491,6 +491,7 @@ from control_plane.contracts.public_ingress_monitoring import (
 )
 from control_plane.contracts.promotion_record import PromotionRecord
 from control_plane.contracts.release_tuple_record import ReleaseTupleRecord
+from control_plane.contracts.retired_production_records import ProductionLaneRecords
 from control_plane.runtime_setting_removal import (
     RuntimeSettingRemovalRequest,
     RuntimeSettingRemovalPlan,
@@ -13696,6 +13697,96 @@ class PostgresRecordStore(HumanSessionStore):
                 check()
                 session.commit()
                 return "written", completion
+
+    @staticmethod
+    def _production_lane_rows(session: Any, context: str) -> list[Any]:
+        selections = (
+            select(LaunchplaneDeploymentRow).where(
+                LaunchplaneDeploymentRow.context == context,
+                LaunchplaneDeploymentRow.instance == "prod",
+            ),
+            select(LaunchplanePromotionRow).where(
+                LaunchplanePromotionRow.context == context,
+                LaunchplanePromotionRow.to_instance == "prod",
+            ),
+            select(LaunchplaneBackupGateRow).where(
+                LaunchplaneBackupGateRow.context == context,
+                LaunchplaneBackupGateRow.instance == "prod",
+            ),
+            select(LaunchplaneReleaseTupleRow).where(
+                LaunchplaneReleaseTupleRow.context == context,
+                LaunchplaneReleaseTupleRow.channel == "prod",
+            ),
+            select(LaunchplaneInventoryRow).where(
+                LaunchplaneInventoryRow.context == context,
+                LaunchplaneInventoryRow.instance == "prod",
+            ),
+        )
+        return [
+            row
+            for selection in selections
+            for row in session.scalars(selection.with_for_update()).all()
+        ]
+
+    @staticmethod
+    def _production_lane_records(rows: list[Any]) -> ProductionLaneRecords:
+        def payloads(row_type: type[Any], model_type: type[RecordModel]) -> list[RecordModel]:
+            return sorted(
+                (
+                    PostgresRecordStore._read_payload(
+                        model_type=model_type, payload=cast(Any, row).payload
+                    )
+                    for row in rows
+                    if isinstance(row, row_type)
+                ),
+                key=lambda record: json.dumps(record.model_dump(mode="json"), sort_keys=True),
+            )
+
+        inventories = payloads(LaunchplaneInventoryRow, EnvironmentInventory)
+        return ProductionLaneRecords(
+            deployments=tuple(payloads(LaunchplaneDeploymentRow, DeploymentRecord)),
+            promotions=tuple(payloads(LaunchplanePromotionRow, PromotionRecord)),
+            backup_gates=tuple(payloads(LaunchplaneBackupGateRow, BackupGateRecord)),
+            release_tuples=tuple(payloads(LaunchplaneReleaseTupleRow, ReleaseTupleRecord)),
+            inventory=inventories[0] if inventories else None,
+        )
+
+    def read_production_lane_records(self, context: str) -> ProductionLaneRecords:
+        with self._session_factory() as session:
+            return self._production_lane_records(self._production_lane_rows(session, context))
+
+    def retire_production_lane_records(
+        self,
+        *,
+        context: str,
+        expected: ProductionLaneRecords,
+        mutation: DbOnlyMutationRequest,
+    ) -> tuple[str, LaunchplaneIdempotencyRecord]:
+        with self._session_factory() as session:
+            self._begin_serialized_write(session)
+            status, reservation_row, reservation = self._reserve_db_only_mutation_in_session(
+                session=session,
+                mutation=mutation,
+            )
+            if status != "acquired":
+                return status, reservation
+            assert reservation_row is not None
+            self._lock_product_authority_bundle_write(session)
+            rows = self._production_lane_rows(session, context)
+            if self._production_lane_records(rows) != expected:
+                raise ValueError("The reviewed production records changed.")
+            for row in rows:
+                session.delete(row)
+            completion = complete_launchplane_mutation_reservation(
+                reservation,
+                response_status_code=mutation.response_status_code,
+                response_trace_id=mutation.response_trace_id,
+                completed_at=self._database_mutation_timestamp(session),
+                response_payload=mutation.response_payload,
+            )
+            self._sync_idempotency_row(reservation_row, completion)
+            session.commit()
+            return "written", completion
 
     def sanitize_testing_overrides(
         self,
