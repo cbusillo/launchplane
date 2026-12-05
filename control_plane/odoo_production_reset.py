@@ -120,19 +120,28 @@ def never_live_storage_inventory(
     project = spec["project"]
     if not isinstance(project, str) or re.fullmatch(PROVIDER_PROJECT_PATTERN, project) is None:
         raise ValueError("Invalid production project.")
-    first_empty_storage_snapshot(
-        docker, spec, compose_root=compose_root, read_swarm=read_swarm, retiring=True
-    )
     label = f"label=com.docker.compose.project={project}"
     project_root = compose_root / project
     existing = set(docker("volume", "ls", "--quiet").splitlines())
     volumes = sorted(
         (set(first_empty_volume_names(spec["volumes"])) & existing)
         | set(docker("volume", "ls", "--quiet", "--filter", label).splitlines())
-        | {name for name in existing if name.startswith(project + "_")}
     )
     if set(volumes) & set(spec["foreign_volume_names"]):
         raise ValueError("A selected volume is recorded for another lane.")
+    first_empty_storage_snapshot(
+        docker,
+        {**spec, "retiring_volumes": volumes},
+        compose_root=compose_root,
+        read_swarm=read_swarm,
+        retiring=True,
+    )
+    if project_root.exists() and any(
+        os.path.ismount(Path(directory) / name)
+        for directory, names, _ in os.walk(project_root)
+        for name in names
+    ):
+        raise ValueError("A mount inside the project directory is outside the reset.")
     created: dict[str, str] = {}
     for volume in volumes:
         row = json.loads(docker("volume", "inspect", "--format", "{{json .}}", volume))

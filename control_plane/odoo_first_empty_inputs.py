@@ -192,7 +192,9 @@ def other_lane_volume_names(
         if record != lane
         for key, value in record.env.items()
         if key.endswith("_VOLUME")
-        for name in (str(value), f"{value}-filestore")
+        for name in (
+            (str(value), f"{value}-filestore") if key == "ODOO_DATA_VOLUME" else (str(value),)
+        )
     )
 
 
@@ -897,6 +899,11 @@ def first_empty_storage_snapshot(
     if not volume_root.is_dir() or volume_root.is_symlink():
         raise ValueError("Docker volume storage is unavailable.")
     storage_names = first_empty_volume_names(names)
+    if retiring:
+        storage_names = (
+            *storage_names,
+            *sorted(set(spec["retiring_volumes"]) - set(storage_names)),
+        )
     paths = [volume_root / name for name in storage_names]
 
     def overlaps_original(value: str) -> bool:
@@ -975,15 +982,8 @@ def first_empty_storage_snapshot(
             row.get("Name") != name
             or not isinstance(labels, dict)
             or not isinstance(options, dict)
-            or (
-                not retiring
-                and (
-                    labels.get("com.docker.compose.project") == project
-                    or name.startswith(project + "_")
-                )
-            )
-            or labels.get("com.docker.compose.project", project) != project
-            and name.startswith(project + "_")
+            or labels.get("com.docker.compose.project") == project
+            or name.startswith(project + "_")
             or (
                 str(options.get("device", "")).startswith("/")
                 and overlaps_original(str(options["device"]))

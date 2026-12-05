@@ -222,6 +222,23 @@ class NeverLiveStorageResetTests(unittest.TestCase):
             self.run_reset(apply=True, expected_inventory_sha256=review["inventory_sha256"])
         self.assertIn("web", self.docker.containers)
 
+    def test_an_unlabelled_volume_that_only_shares_the_prefix_is_never_deleted(self) -> None:
+        self.docker.add_volume(f"{PROJECT}_host-backup")
+        with self.assertRaises(ValueError):
+            self.run_reset()
+        self.assertIn(f"{PROJECT}_host-backup", self.docker.volumes)
+
+    def test_another_container_binding_into_an_extra_lane_volume_refuses(self) -> None:
+        self.docker.containers["other"]["Mounts"] = [
+            {
+                "Type": "bind",
+                "Source": str(self.docker.volume_root / f"{PROJECT}_cache" / "_data" / "reports"),
+                "RW": True,
+            }
+        ]
+        with self.assertRaises(ValueError):
+            self.run_reset()
+
     def test_reset_refuses_a_prefix_volume_labelled_for_another_project(self) -> None:
         self.docker.add_volume(f"{PROJECT}_reports", labels={PROJECT_LABEL: "other-prod"})
         with self.assertRaises(ValueError):
