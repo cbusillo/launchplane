@@ -4101,6 +4101,27 @@ support: generic-web application previews still require application template
 lanes, and stable deploy/promotion routes do not inherit Odoo's compose preview
 behavior.
 
+### PostgreSQL upgrades on Odoo lanes
+
+Generated Odoo Compose uses the [database image digest in source](../control_plane/dokploy/compose.py).
+Renovate proposes digest updates for that exact PostgreSQL and Debian tag.
+Review the upstream changes and verify the image against a restored copy before
+rolling it out. An already-running database keeps its image until its next
+deployment.
+Replan pending target replacements and reprepare testing candidates whose
+reviewed Compose was rendered before the pin changed.
+
+Treat a PostgreSQL major version or base OS change as scheduled maintenance.
+Check the running base and collation versions before refreshing an existing
+testing lane or preview that will keep its data volume.
+Rehearse the migration on a copy, verify a restorable backup and rollback plan,
+and quiesce writers during the change. Check the actual and recorded collation
+versions under the new image. Rebuild affected indexes before refreshing
+database and named collation versions, then verify both the running digest
+and the collation readback before resuming writes. [PostgreSQL collation maintenance](https://www.postgresql.org/docs/17/sql-altercollation.html)
+
+### Stable replacement planning
+
 For stable Odoo target replacement planning, use the read-only dry-run command
 before considering any provider mutation. Product identity is always explicit;
 the CLI does not select a tenant default:

@@ -76,7 +76,9 @@ def lane_odoo_workers(environment: dict[str, str]) -> int:
 
 ODOO_RAW_COMPOSE_REQUIRED_SERVICES = ("web", "database", "script-runner")
 ODOO_DATABASE_DATA_DIRECTORY = "/var/lib/postgresql/data"
-ODOO_DATABASE_IMAGE = "postgres:17"
+ODOO_DATABASE_IMAGE = (
+    "postgres:17-trixie@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+)
 ODOO_SCRIPT_RUNNER_HEALTHCHECK_COMMAND = (
     "test -x /odoo/odoo-bin && test -f /volumes/scripts/run_odoo_data_workflows.py"
 )

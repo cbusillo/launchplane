@@ -85,7 +85,8 @@ from an older archive, cross-filesystem pin refusal, failed dump or pin
 publication, and capture-bound manifest downgrade rejection.
 
 For a local Odoo image containing `/odoo/odoo-bin`, `psycopg2` and PostgreSQL
-tools, with a locally available `postgres:17` image:
+tools, keep the [Odoo Compose PostgreSQL image](../control_plane/dokploy/compose.py)
+available locally:
 
 ```bash
 LAUNCHPLANE_TEST_ODOO_BACKUP_IMAGE=<local-odoo-image> uv run --extra dev python -m unittest tests.test_odoo_online_backup_rehearsal

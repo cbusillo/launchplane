@@ -5,6 +5,17 @@
     ":dependencyDashboard",
     ":dependencyDashboardApproval"
   ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^control_plane\\/dokploy\\/compose\\.py$/"],
+      "matchStrings": [
+        "ODOO_DATABASE_IMAGE\\s*=\\s*\\(?\\s*\"(?<depName>postgres):(?<currentValue>[^@\"\\s]+)@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "exact"
+    }
+  ],
   "packageRules": [
     {
       "description": "Ruff and mypy updates can change lint results, so each gets its own pull request.",
