@@ -454,7 +454,9 @@ except Exception:
 
 def _preview_database_image(compose_file: object) -> str:
     try:
-        image = yaml.safe_load(str(compose_file or ""))["services"]["database"]["image"]
+        image = yaml.safe_load(compose_file if isinstance(compose_file, str) else "")["services"][
+            "database"
+        ]["image"]
     except (KeyError, TypeError, yaml.YAMLError):
         raise ValueError("Preview database image unavailable.") from None
     if not isinstance(image, str) or not re.fullmatch(

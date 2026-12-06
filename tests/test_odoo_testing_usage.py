@@ -116,6 +116,33 @@ class UsageReaderTests(unittest.TestCase):
                 self.assertEqual(result.usage, "unknown")
                 self.assertEqual(result.resources_qualified, qualified is True)
 
+    def test_preview_refuses_if_its_compose_changes_during_inspection(self) -> None:
+        self.target.instance = self.target_id.instance = "pr-7"
+        previous = {
+            **self.provider.return_value,
+            "composeFile": "services: {database: {image: 'postgres:17'}}",
+        }
+        image = f"postgres:17-trixie@sha256:{'d' * 64}"
+        changed = {**previous, "composeFile": f"services: {{database: {{image: '{image}'}}}}"}
+        self.provider.side_effect = [previous, changed]
+        self.remote.side_effect = lambda **kw: kw["receive"](
+            {"type": "complete", "resources_qualified": True, "credential_hashes": []}
+        )
+
+        result = self.read(preview_spec={})
+
+        self.assertEqual(result.reason_code, "provider_target_changed")
+        self.assertFalse(result.resources_qualified)
+
+    def test_preview_refuses_a_floating_nonlegacy_database_image(self) -> None:
+        self.target.instance = self.target_id.instance = "pr-7"
+        self.provider.return_value["composeFile"] = (
+            "services: {database: {image: 'postgres:latest'}}"
+        )
+
+        self.assertEqual(self.read(preview_spec={}).reason_code, "provider_target_unavailable")
+        self.remote.assert_not_called()
+
     def test_incomplete_invalid_or_failed_frames_are_unknown(self) -> None:
         for frame in (
             None,

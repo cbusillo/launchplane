@@ -4112,6 +4112,8 @@ Replan pending target replacements and reprepare testing candidates whose
 reviewed Compose was rendered before the pin changed.
 
 Treat a PostgreSQL major version or base OS change as scheduled maintenance.
+Check the running base and collation versions before refreshing an existing
+testing lane or preview that will keep its data volume.
 Rehearse the migration on a copy, verify a restorable backup and rollback plan,
 and quiesce writers during the change. Check the actual and recorded collation
 versions under the new image. Rebuild affected indexes before refreshing
