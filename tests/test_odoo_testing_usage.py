@@ -97,6 +97,7 @@ class UsageReaderTests(unittest.TestCase):
 
     def test_preview_read_requires_resource_proof(self) -> None:
         self.target.instance = self.target_id.instance = "pr-7"
+        self.provider.return_value["composeFile"] = "services: {database: {image: 'postgres:17'}}"
         spec = {"runtime_identity": {"instance": "pr-7", "context": "fixture"}}
         for qualified in (None, False, True):
             with self.subTest(qualified=qualified):
@@ -108,6 +109,10 @@ class UsageReaderTests(unittest.TestCase):
                     frame["credential_hashes"] = ["a" * 64]
                 self.remote.side_effect = lambda **kw: kw["receive"](frame)
                 result = self.read(preview_spec=spec)
+                self.assertEqual(
+                    self.remote.call_args.kwargs["payload"]["preview_spec"]["database_image"],
+                    "postgres:17",
+                )
                 self.assertEqual(result.usage, "unknown")
                 self.assertEqual(result.resources_qualified, qualified is True)
 

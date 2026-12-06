@@ -886,6 +886,7 @@ class PreviewQualificationTests(_DisposableRuntimeAuthorityFixture):
             "name": self.identity.instance,
             "appName": "preview-project",
             "serverId": "fixture-server",
+            "composeFile": "services: {database: {image: 'postgres:17'}}",
         }
 
     def read_frame(self, **kwargs: Any) -> None:

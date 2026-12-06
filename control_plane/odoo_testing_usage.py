@@ -5,10 +5,12 @@ import base64
 import inspect
 import hashlib
 import json
+import re
 from urllib.parse import parse_qsl, unquote, urlsplit
 from pathlib import Path
 from typing import Literal
 import click
+import yaml
 from websockets.exceptions import WebSocketException
 
 from control_plane._odoo_copy_runtime_guard import COPY_RUNTIME_INSPECTION_LIBRARY
@@ -17,7 +19,6 @@ from control_plane.contracts.dokploy_target_id_record import DokployTargetIdReco
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
 from control_plane.dokploy import api, source
 from control_plane.dokploy.compose import (
-    ODOO_DATABASE_IMAGE,
     ODOO_WEB_CONFIG_PATH,
     ODOO_WEB_START_COMMAND,
 )
@@ -296,7 +297,6 @@ from urllib.parse import parse_qsl,unquote,urlsplit
 spec=json.loads(base64.b64decode(sys.argv[1],validate=True))
 prefix=sys.argv[2]
 START_COMMAND=__START_COMMAND__
-DATABASE_IMAGE=__DATABASE_IMAGE__
 checkpoint='container_inventory_unavailable'
 
 class UsageUnavailable(ValueError):
@@ -370,7 +370,7 @@ def preview_resources():
     resource_spec=spec['preview_spec']
     inspected=inspect_copy_runtime(resource_spec,expected_instance='preview')
     database_id,database=inspected['database']
-    if database['Config']['Image']!=DATABASE_IMAGE:
+    if database['Config']['Image']!=resource_spec['database_image']:
         raise CopyReadbackRefused(ReadbackPredicate.IMAGE)
     candidates=set()
     snapshots={}
@@ -448,10 +448,20 @@ except UsageUnavailable as error:
     print(prefix+json.dumps({'type':'complete','unavailable':True,'reason_code':str(error)}),flush=True)
 except Exception:
     print(prefix+json.dumps({'type':'complete','unavailable':True,'reason_code':checkpoint}),flush=True)
-""".replace("__START_COMMAND__", repr(ODOO_WEB_START_COMMAND)).replace(
-        "__DATABASE_IMAGE__", repr(ODOO_DATABASE_IMAGE)
-    )
+""".replace("__START_COMMAND__", repr(ODOO_WEB_START_COMMAND))
 )
+
+
+def _preview_database_image(compose_file: object) -> str:
+    try:
+        image = yaml.safe_load(str(compose_file or ""))["services"]["database"]["image"]
+    except (KeyError, TypeError, yaml.YAMLError):
+        raise ValueError("Preview database image unavailable.") from None
+    if not isinstance(image, str) or not re.fullmatch(
+        r"postgres:(?:17|[a-z0-9][a-z0-9_.-]*@sha256:[a-f0-9]{64})", image
+    ):
+        raise ValueError("Preview database image unavailable.")
+    return image
 
 
 def inspect_odoo_lane_runtime(
@@ -478,6 +488,15 @@ def inspect_odoo_lane_runtime(
         project = str(provider.get("appName") or "")
         if not project:
             return OdooTestingUsage(reason_code="provider_target_unavailable")
+        provider_fields: tuple[str, ...] = ("name", "appName", "serverId")
+        if preview_spec is not None:
+            preview_spec = {
+                **preview_spec,
+                "database_image": _preview_database_image(provider.get("composeFile")),
+                "compose_project": project,
+                "generation": {"instance": "preview", "namespace": project},
+            }
+            provider_fields += ("composeFile",)
         frames: list[dict[str, object]] = []
         checkpoint = "provider_transport_unavailable"
         _read_remote(
@@ -492,17 +511,7 @@ def inspect_odoo_lane_runtime(
                 "container_program": odoo_runtime_inspection_program(
                     "preview" if preview_spec is not None else "testing"
                 ),
-                **(
-                    {
-                        "preview_spec": {
-                            **preview_spec,
-                            "compose_project": project,
-                            "generation": {"instance": "preview", "namespace": project},
-                        }
-                    }
-                    if preview_spec is not None
-                    else {}
-                ),
+                **({"preview_spec": preview_spec} if preview_spec is not None else {}),
             },
             timeout_seconds=90,
             receive=frames.append,
@@ -512,7 +521,7 @@ def inspect_odoo_lane_runtime(
             host=host, token=token, target_type="compose", target_id=target_id.target_id
         )
         if not isinstance(current, dict) or any(
-            current.get(key) != provider.get(key) for key in ("name", "appName", "serverId")
+            current.get(key) != provider.get(key) for key in provider_fields
         ):
             return OdooTestingUsage(reason_code="provider_target_changed")
         checkpoint = "probe_result_invalid"

@@ -4108,6 +4108,8 @@ Renovate proposes digest updates for that exact PostgreSQL and Debian tag.
 Review the upstream changes and verify the image against a restored copy before
 rolling it out. An already-running database keeps its image until its next
 deployment.
+Replan pending target replacements and reprepare testing candidates whose
+reviewed Compose was rendered before the pin changed.
 
 Treat a PostgreSQL major version or base OS change as scheduled maintenance.
 Rehearse the migration on a copy, verify a restorable backup and rollback plan,

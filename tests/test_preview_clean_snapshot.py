@@ -64,6 +64,7 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
         stopped: bool = False,
         parameters: object = (),
         credential_nonce: str = "fixture-nonce",
+        database_image: str = ODOO_DATABASE_IMAGE,
     ) -> dict[str, Any]:
         from control_plane.dokploy.compose import ODOO_WEB_START_COMMAND
         from control_plane.odoo_testing_usage import ODOO_RUNTIME_INSPECTION_HOST_PROGRAM
@@ -97,6 +98,7 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
                 "compose_project": self.project,
                 "database_name": self.database,
                 "image_reference": self.image,
+                "database_image": database_image,
                 "usage_only": True,
                 "preview_volumes": {
                     "data": "preview-data",
@@ -219,6 +221,10 @@ class PreviewCleanSnapshotTests(unittest.TestCase):
         result = self.preview_usage()
         self.assertTrue(result["unavailable"])
         self.assertEqual(result["reason_code"], "resource_" + ReadbackPredicate.IMAGE)
+
+    def test_preview_qualification_keeps_the_database_image_of_an_existing_deploy(self) -> None:
+        self.containers["database"]["Config"]["Image"] = "postgres:17"
+        self.assertTrue(self.preview_usage(database_image="postgres:17")["resources_qualified"])
 
     def test_preview_inventory_bound_applies_to_the_combined_containers_and_parameters(
         self,
