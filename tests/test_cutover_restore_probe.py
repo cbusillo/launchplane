@@ -175,6 +175,8 @@ class CutoverRestoreProbeTests(unittest.TestCase):
                     else "filestore_sha256"
                 )
                 output = (str(self.request[field]) + "  artifact").encode()
+            elif self.request["filestore"] in argv:
+                output = str(self.request["filestore_sha256"]).encode()
             elif argv[-1].startswith("SELECT store_fname"):
                 output = (
                     ("dd/" + self.checksum + "|" + self.checksum + "\n") * self.attachment_count
@@ -234,9 +236,9 @@ class CutoverRestoreProbeTests(unittest.TestCase):
         self.request["filestore"] = "/backup/example-filestore"
         result = self.run_probe()
         self.assertEqual(result["filestore_archive_sha256"], self.request["filestore_sha256"])
-        hashed = [argv[-1] for argv, _ in self.commands if "sha256sum" in argv]
-        self.assertEqual(hashed.count("/backup/attachments.json"), 2)
-        self.assertNotIn("/backup/example-filestore", hashed)
+        checked = [argv for argv, _ in self.commands if "/backup/example-filestore" in argv]
+        self.assertEqual(len(checked), 2)
+        self.assertTrue(all("read_pinned_filestore" in argv[-3] for argv in checked))
         extracted = [argv for argv, _ in self.commands if "tar" in argv]
         self.assertEqual([argv[argv.index("tar") + 3] for argv in extracted], ["-xf"])
 

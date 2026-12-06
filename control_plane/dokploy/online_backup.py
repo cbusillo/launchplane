@@ -174,6 +174,7 @@ def capture():
             sync_directory(folder)
         pin_parent.rename(artifact_path)
         pin_parent = artifact_path
+        sync_directory(backup_dir)
         inventory_sha256 = digest_file(inventory_path)
         evidence = dict(
             schema_version=3,
@@ -203,7 +204,7 @@ def capture():
         temporary_manifest.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
         sync_file(temporary_manifest)
         os.replace(temporary_manifest, manifest_path)
-        sync_directory(backup_dir)
+        # The manifest is the commit point: from here the pins stay with it.
         published = True
         result = dict(evidence, backup_nonce=os.environ["BACKUP_NONCE"])
         encoded = base64.b64encode(json.dumps(result, sort_keys=True).encode()).decode("ascii")
@@ -234,7 +235,8 @@ finally:
 """
 
 
-# Shared by verification and restore staging. A check fails with ValueError.
+# Shared by verification, restore staging and the cutover restore probe.
+# A check fails with ValueError.
 PINNED_FILESTORE_PROGRAM = r"""
 def read_pinned_filestore(artifact, database_name, references, copy_to=None, owner=None):
     import hashlib, os, re, stat
@@ -298,3 +300,18 @@ def read_pinned_filestore(artifact, database_name, references, copy_to=None, own
             os.chown(destination, owner.st_uid, owner.st_gid)
     return members, unpacked
 """
+
+
+# Run in the script runner: checks every pin, then prints the inventory digest
+# that names the pinned filestore, like sha256sum does for an archive.
+PINNED_FILESTORE_CHECK_PROGRAM = (
+    PINNED_FILESTORE_PROGRAM
+    + r"""
+import hashlib, json, sys
+from pathlib import Path
+artifact = Path(sys.argv[1])
+inventory = (artifact.parent / "attachments.json").read_bytes()
+read_pinned_filestore(artifact, sys.argv[2], json.loads(inventory))
+print(hashlib.sha256(inventory).hexdigest())
+"""
+)

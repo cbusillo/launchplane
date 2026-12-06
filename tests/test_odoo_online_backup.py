@@ -21,7 +21,10 @@ from unittest.mock import MagicMock, patch
 from pydantic import ValidationError
 
 from control_plane.contracts.odoo_online_backup import OdooProdBackupCaptureEvidence
-from control_plane.dokploy.online_backup import ONLINE_ODOO_BACKUP_PROGRAM
+from control_plane.dokploy.online_backup import (
+    ONLINE_ODOO_BACKUP_PROGRAM,
+    PINNED_FILESTORE_CHECK_PROGRAM,
+)
 from control_plane.dokploy.post_deploy import (
     _build_dokploy_odoo_backup_restore_filestore_stage_script,
     _build_dokploy_odoo_backup_verification_script,
@@ -330,6 +333,38 @@ fixture.capture(dump)
         self.assertEqual(verified["verification_status"], "pass")
         staging = self.stage(archive_path, verified)
         self.assertEqual((staging / "example" / self.fname).read_bytes(), self.content)
+
+    def test_cutover_pin_check_names_only_an_intact_pinned_filestore(self) -> None:
+        evidence = self.capture()
+
+        def check() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-c", PINNED_FILESTORE_CHECK_PROGRAM, str(self.pins), "example"],
+                capture_output=True,
+                text=True,
+            )
+
+        self.assertEqual(check().stdout.strip(), evidence["filestore_archive_sha256"])
+        pinned = self.pins / "example" / self.fname
+        pinned.unlink()
+        pinned.write_bytes(b"x" * len(self.content))
+        self.assertNotEqual(check().returncode, 0)
+
+    def test_failed_final_sync_never_leaves_a_manifest_without_its_pins(self) -> None:
+        real_fsync = os.fsync
+        manifest = self.destination / "manifest.json"
+
+        def fsync(descriptor: int) -> None:
+            if manifest.exists():
+                raise OSError("sync failed")
+            real_fsync(descriptor)
+
+        with patch("os.fsync", side_effect=fsync):
+            try:
+                self.capture()
+            except OSError:
+                pass
+        self.assertEqual(manifest.exists(), self.pins.exists())
 
     def test_missing_corrupt_or_unreferenced_pin_fails_verification(self) -> None:
         self.capture()

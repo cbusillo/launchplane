@@ -4,8 +4,8 @@ The Odoo logical backup keeps the existing web container running. It captures
 one PostgreSQL MVCC snapshot and the local, content-addressed attachment files
 referenced by that snapshot. The matching immutable web/script-runner image ID,
 snapshot ID, recovery timestamp, attachment inventory and artifact digests are
-recorded in the schema-2 manifest and backup-gate evidence. The recovery point
-is the snapshot cut, not the later time at which compression finishes.
+recorded in the schema-3 manifest and backup-gate evidence. The recovery point
+is the snapshot cut, not the later time at which the capture finishes.
 
 ## Consistency and retention
 
@@ -65,7 +65,9 @@ Verification binds the manifest to the persisted capture evidence, preventing
 schema downgrade or substitution. It retains the existing hash, dump and staging-space checks and
 verifies every pinned (or, for older captures, archived) attachment against
 the bound inventory, refusing missing, changed, unreferenced or symlinked files.
-Restore stages a separate copy of the pins, never links into them. Existing retained-volume imports and historical
+Restore stages a separate copy of the pins, never links into them. The
+cutover's disposable restore checks every pin against the inventory before and
+after streaming them, as it hashed the whole archive before. Existing retained-volume imports and historical
 manifests keep their original verification path; they are not relabeled as an
 online snapshot. Restore must use the matching image/database/filestore tuple;
 this capture neither permits live restore nor proves an image-only rollback.
