@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from control_plane.contracts.odoo_online_backup import OdooProdBackupCaptureEvidence
 from control_plane.dokploy.online_backup import (
     ONLINE_ODOO_BACKUP_PROGRAM,
-    PINNED_FILESTORE_CHECK_PROGRAM,
+    PINNED_FILESTORE_DIGEST_PROGRAM,
 )
 from control_plane.dokploy.post_deploy import (
     _build_dokploy_odoo_backup_restore_filestore_stage_script,
@@ -171,7 +171,6 @@ fixture.capture(dump)
         return self.destination / "example-filestore"
 
     def make_legacy_archive_backup(self) -> Path:
-        """Rewrite a fresh capture as the schema-2 archive backup taken before pins were kept."""
         archive_path = self.destination / "example-filestore.tar.gz"
         with tarfile.open(archive_path, "w:gz") as archive:
             archive.add(self.pins / "example", arcname="example")
@@ -339,7 +338,7 @@ fixture.capture(dump)
 
         def check() -> subprocess.CompletedProcess[str]:
             return subprocess.run(
-                [sys.executable, "-c", PINNED_FILESTORE_CHECK_PROGRAM, str(self.pins), "example"],
+                [sys.executable, "-c", PINNED_FILESTORE_DIGEST_PROGRAM, str(self.pins), "example"],
                 capture_output=True,
                 text=True,
             )

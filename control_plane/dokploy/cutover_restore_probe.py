@@ -1,7 +1,7 @@
 import json
 from typing import Any
 
-from control_plane.dokploy.online_backup import PINNED_FILESTORE_CHECK_PROGRAM
+from control_plane.dokploy.online_backup import PINNED_FILESTORE_DIGEST_PROGRAM
 from control_plane.dokploy.slot_maintenance import ContainerCommand
 from control_plane.dokploy.cutover_restore_state import (
     RESTORE_STATE_PROGRAM,
@@ -30,7 +30,7 @@ print(json.dumps({'restore_tools':True}))
 
 RESTORE_PROBE_PROGRAM = (
     RESTORE_STATE_PROGRAM
-    + f"\npinned_filestore_check={PINNED_FILESTORE_CHECK_PROGRAM!r}\n"
+    + f"\npinned_filestore_digest={PINNED_FILESTORE_DIGEST_PROGRAM!r}\n"
     + r"""
 import time
 cleanup_seconds=min(30,max(2,spec['timeout_seconds']//5))
@@ -61,9 +61,8 @@ def pipe(source_command,destination):
         if source.poll() is None:
             source.kill()
             source.wait(timeout=cleanup_seconds)
-# A pinned filestore is named by its inventory after every pin is checked; an archive by its bytes.
 pinned=not spec['filestore'].endswith('.tar.gz')
-filestore_digest=['exec',spec['runner'],'/venv/bin/python','-c',pinned_filestore_check,spec['filestore'],spec['database']] if pinned else ['exec',spec['runner'],'sha256sum',spec['filestore']]
+filestore_digest=['exec',spec['runner'],'/venv/bin/python','-c',pinned_filestore_digest,spec['filestore'],spec['database']] if pinned else ['exec',spec['runner'],'sha256sum',spec['filestore']]
 filestore_stream=['exec',spec['runner'],'/venv/bin/python','-c',"import sys,tarfile;t=tarfile.open(fileobj=sys.stdout.buffer,mode='w|');t.add(sys.argv[1]+'/'+sys.argv[2],arcname=sys.argv[2]);t.close()",spec['filestore'],spec['database']] if pinned else ['exec',spec['runner'],'cat',spec['filestore']]
 previous=restore_outcome()
 if previous is not None:

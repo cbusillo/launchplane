@@ -3798,7 +3798,6 @@ try:
         fail("manifest_path_mismatch", "manifest_status")
 
     unexpected_failure_code = "artifact_path_verification_error"
-    # A pinned filestore is named by its inventory; its files are checked below.
     filestore_identity_path = inventory_path if pinned else filestore_archive_path
     require_regular_file(database_dump_path, "artifact_missing", "manifest_status")
     require_regular_file(filestore_identity_path, "artifact_missing", "manifest_status")
@@ -5164,7 +5163,6 @@ if staging_path.parent != current_path.parent or quarantine_path.parent != curre
     raise SystemExit("Filestore staging and quarantine paths must be siblings of the live filestore.")
 if staging_path.exists() or quarantine_path.exists():
     raise SystemExit("Filestore staging or quarantine path already exists.")
-# A pinned filestore directory is named by the inventory beside it.
 pinned = archive_path.is_dir() and not archive_path.is_symlink()
 identity_path = archive_path.parent / "attachments.json" if pinned else archive_path
 if identity_path.is_symlink() or not identity_path.is_file():

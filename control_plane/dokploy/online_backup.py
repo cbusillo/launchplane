@@ -39,6 +39,16 @@ def sync_directory(path):
         os.close(descriptor)
 
 
+def verify_and_sync_pins_after_dump(pin_root, references):
+    for fname, reference in references.items():
+        pinned = pin_root / fname
+        sha1, sha256 = digest_file(pinned, "sha1", "sha256")
+        if pinned.stat().st_size != reference["file_size"] or sha1 != reference["checksum"]:
+            raise RuntimeError("Attachment integrity failed")
+        sync_file(pinned)
+        reference["sha256"] = sha256
+
+
 capture_claim_owned=False
 capture_lock=None
 
@@ -83,7 +93,6 @@ def capture():
         application_name="launchplane-online-backup",
     )
     dump_path = backup_dir / (database_name + ".dump")
-    # The verified pins are the filestore artifact: same filesystem, no copied bytes.
     artifact_path = backup_dir / (database_name + "-filestore")
     inventory_path = backup_dir / "attachments.json"
     manifest_path = backup_dir / "manifest.json"
@@ -160,15 +169,7 @@ def capture():
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             pass_fds=(capture_lock,) if capture_lock is not None else (),
         )
-        # The pins are the artifact: read each once after the dump, record its
-        # SHA-256, and make its bytes durable before anything is published.
-        for fname, reference in references.items():
-            pinned = pin_root / fname
-            sha1, sha256 = digest_file(pinned, "sha1", "sha256")
-            if pinned.stat().st_size != reference["file_size"] or sha1 != reference["checksum"]:
-                raise RuntimeError("Attachment integrity failed")
-            sync_file(pinned)
-            reference["sha256"] = sha256
+        verify_and_sync_pins_after_dump(pin_root, references)
         inventory_path.write_text(json.dumps(references, sort_keys=True), encoding="utf-8")
         for folder in (*{(pin_root / fname).parent for fname in references}, pin_root, pin_parent):
             sync_directory(folder)
@@ -204,7 +205,6 @@ def capture():
         temporary_manifest.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
         sync_file(temporary_manifest)
         os.replace(temporary_manifest, manifest_path)
-        # The manifest is the commit point: from here the pins stay with it.
         published = True
         result = dict(evidence, backup_nonce=os.environ["BACKUP_NONCE"])
         encoded = base64.b64encode(json.dumps(result, sort_keys=True).encode()).decode("ascii")
@@ -235,8 +235,6 @@ finally:
 """
 
 
-# Shared by verification, restore staging and the cutover restore probe.
-# A check fails with ValueError.
 PINNED_FILESTORE_PROGRAM = r"""
 def read_pinned_filestore(artifact, database_name, references, copy_to=None, owner=None):
     import hashlib, os, re, stat
@@ -302,9 +300,7 @@ def read_pinned_filestore(artifact, database_name, references, copy_to=None, own
 """
 
 
-# Run in the script runner: checks every pin, then prints the inventory digest
-# that names the pinned filestore, like sha256sum does for an archive.
-PINNED_FILESTORE_CHECK_PROGRAM = (
+PINNED_FILESTORE_DIGEST_PROGRAM = (
     PINNED_FILESTORE_PROGRAM
     + r"""
 import hashlib, json, sys

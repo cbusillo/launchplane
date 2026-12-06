@@ -26,7 +26,6 @@ def normalized_odoo_backup_root(value: str) -> str:
 def odoo_filestore_artifact_path(
     backup_dir: str, database_name: str, schema_version: object = 3
 ) -> str:
-    """Schema 3 keeps the verified hard-linked pins; earlier captures archived their bytes."""
     suffix = "" if schema_version in (3, "3") else ".tar.gz"
     return f"{backup_dir}/{database_name}-filestore{suffix}"
 
@@ -34,7 +33,6 @@ def odoo_filestore_artifact_path(
 def odoo_backup_paths_for_record(
     paths: dict[str, str], evidence: Mapping[str, object]
 ) -> dict[str, str]:
-    """Bind a recorded backup to the filestore artifact its own capture schema wrote."""
     if not paths.get("backup_dir"):
         return paths
     return {
@@ -48,7 +46,6 @@ def odoo_backup_paths_for_record(
 class OdooProdBackupCaptureEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    # For schema 3 the filestore artifact is the pinned directory, named by its inventory.
     schema_version: Literal[2, 3] = 3
     backup_nonce: str = Field(pattern=r"^[0-9a-f]{64}$")
     backup_record_id: str = Field(min_length=1)
