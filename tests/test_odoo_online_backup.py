@@ -399,6 +399,30 @@ fixture.capture(dump)
             self.capture()
         self.assertFalse((self.destination / "manifest.json").exists())
 
+    def test_attachment_damaged_during_the_dump_never_publishes_success(self) -> None:
+        def damage(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if command[0] == "pg_dump":
+                with self.source.open("r+b") as handle:
+                    handle.write(b"x" * len(self.content))
+            return self.dump(command, **kwargs)
+
+        with self.assertRaisesRegex(RuntimeError, "integrity"):
+            self.capture(damage)
+        self.assertFalse((self.destination / "manifest.json").exists())
+        self.assertFalse(self.pins.exists())
+
+    def test_every_pin_is_synced_before_the_backup_is_published(self) -> None:
+        synced: set[int] = set()
+        real_fsync = os.fsync
+
+        def fsync(descriptor: int) -> None:
+            synced.add(os.fstat(descriptor).st_ino)
+            real_fsync(descriptor)
+
+        with patch("os.fsync", side_effect=fsync):
+            self.capture()
+        self.assertIn(self.source.stat().st_ino, synced)
+
     def test_missing_attachment_blocks_before_dump(self) -> None:
         self.source.unlink()
         with self.assertRaises(FileNotFoundError):

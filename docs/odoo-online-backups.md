@@ -21,11 +21,11 @@ is the snapshot cut, not the later time at which compression finishes.
    and garbage collection resume while `pg_dump --snapshot` uses the still-live
    exported snapshot. An attachment deleted after the cut remains in the pinned
    directory; a later attachment is absent from both recovery artifacts.
-4. Size/SHA-1 checks compare every pinned file with its database reference,
-   and the same read records each file's SHA-256 in the inventory. The dump is
-   checked with `pg_restore`. Only then are the pins renamed into place as
-   `<database>-filestore/<database>/`, and the dump hash, the inventory and the
-   manifest published. The pins exclude the live GC checklist and unreferenced
+4. The dump is checked with `pg_restore`. Then size/SHA-1 checks compare every
+   pinned file with its database reference; the same read records each file's
+   SHA-256 in the inventory, and each pin is synced to disk. Only then are the
+   pins renamed into place as `<database>-filestore/<database>/`, and the dump
+   hash, the inventory and the manifest published. The pins exclude the live GC checklist and unreferenced
    files. They are removed on ordinary failure and kept on success.
 
 The kept pins are the filestore artifact (schema 3). They share the live

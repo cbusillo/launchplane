@@ -135,14 +135,6 @@ def capture():
                             os.link(source, destination, follow_symlinks=False)
                             references[fname] = reference
                     fence.commit()
-                    for fname, reference in references.items():
-                        pinned = pin_root / fname
-                        if pinned.stat().st_size != reference["file_size"]:
-                            raise RuntimeError("Attachment integrity failed")
-                        sha1, sha256 = digest_file(pinned, "sha1", "sha256")
-                        if sha1 != reference["checksum"]:
-                            raise RuntimeError("Attachment integrity failed")
-                        reference["sha256"] = sha256
                     dump_environment = dict(os.environ, PGPASSWORD=connection_values["password"])
                     subprocess.run(
                         [
@@ -168,6 +160,15 @@ def capture():
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             pass_fds=(capture_lock,) if capture_lock is not None else (),
         )
+        # The pins are the artifact: read each once after the dump, record its
+        # SHA-256, and make its bytes durable before anything is published.
+        for fname, reference in references.items():
+            pinned = pin_root / fname
+            sha1, sha256 = digest_file(pinned, "sha1", "sha256")
+            if pinned.stat().st_size != reference["file_size"] or sha1 != reference["checksum"]:
+                raise RuntimeError("Attachment integrity failed")
+            sync_file(pinned)
+            reference["sha256"] = sha256
         inventory_path.write_text(json.dumps(references, sort_keys=True), encoding="utf-8")
         for folder in (*{(pin_root / fname).parent for fname in references}, pin_root, pin_parent):
             sync_directory(folder)
