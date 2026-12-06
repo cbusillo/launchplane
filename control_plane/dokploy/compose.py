@@ -213,6 +213,7 @@ def render_odoo_raw_compose_file(
     preview_filestore: dict[str, object] | None = None,
     preview_identity: RuntimeIdentity | None = None,
     workers: int | None = None,
+    include_max_locks_per_transaction: bool = False,
 ) -> str:
     if preview_identity is not None and (
         publish_host_ports
@@ -300,6 +301,11 @@ def render_odoo_raw_compose_file(
         else '    extra_hosts:\n      - "host.docker.internal:host-gateway"\n'
     )
     workers_setting = f"${{ODOO_WORKERS:-{ODOO_DEFAULT_WORKERS}}}"
+    database_lock_setting = (
+        "      - -c\n      - max_locks_per_transaction=${POSTGRES_MAX_LOCKS_PER_TRANSACTION:-64}\n"
+        if include_max_locks_per_transaction
+        else ""
+    )
     cron_threads = '"0"' if isolated_testing else "${ODOO_MAX_CRON_THREADS:-2}"
     extra_secrets = (
         "" if isolated_testing else "secrets:\n  github_token:\n    environment: GITHUB_TOKEN\n"
@@ -409,7 +415,7 @@ services:
       - random_page_cost=${{POSTGRES_RANDOM_PAGE_COST:-4}}
       - -c
       - effective_io_concurrency=${{POSTGRES_EFFECTIVE_IO_CONCURRENCY:-1}}
-    volumes:
+{database_lock_setting}    volumes:
       - odoo_db:{ODOO_DATABASE_DATA_DIRECTORY}
     environment:
       - POSTGRES_DB=postgres
@@ -528,6 +534,7 @@ def odoo_compose_template_defaults() -> dict[str, str]:
     compose_file = render_odoo_raw_compose_file(
         image_reference="template-defaults",
         hold_web_until_integration_readback=False,
+        include_max_locks_per_transaction=True,
     )
     defaults: dict[str, set[str]] = {}
     for key, default in _COMPOSE_DEFAULT_PATTERN.findall(compose_file):

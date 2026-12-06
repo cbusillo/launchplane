@@ -1902,6 +1902,8 @@ def _execute_refresh(
             preview_filestore=filestore,
             preview_identity=expected_runtime_identity if not restore_upstream else None,
             workers=preview_workers,
+            include_max_locks_per_transaction="POSTGRES_MAX_LOCKS_PER_TRANSACTION"
+            in environment_values,
         )
 
         def qualify_resources() -> None:

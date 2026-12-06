@@ -4628,6 +4628,29 @@ esac
 
 
 class LaunchplaneServiceDeployTests(unittest.TestCase):
+    def test_database_lock_capacity_is_lane_specific(self) -> None:
+        import yaml
+        from control_plane.testing_activation_compose import interpolate
+
+        key = "POSTGRES_MAX_LOCKS_PER_TRANSACTION"
+        render = control_plane_dokploy.render_odoo_raw_compose_file
+        default = render(image_reference="fixture-image", hold_web_until_integration_readback=False)
+        configured = {key: "1024"}
+        document = yaml.safe_load(
+            render(
+                image_reference="fixture-image",
+                hold_web_until_integration_readback=False,
+                include_max_locks_per_transaction=True,
+            )
+        )
+        command = document["services"]["database"]["command"]
+        resolved = [interpolate(argument, configured) for argument in command]
+        self.assertIn("max_locks_per_transaction=1024", resolved)
+        index = resolved.index("max_locks_per_transaction=1024")
+        self.assertEqual(resolved[index - 1], "-c")
+        self.assertEqual(interpolate(command[index], {}), "max_locks_per_transaction=64")
+        self.assertNotIn("max_locks_per_transaction", default)
+
     def test_rendered_product_services_honor_the_configured_filestore(self) -> None:
         import yaml
         from control_plane.testing_activation_compose import interpolate

@@ -266,7 +266,11 @@ def omitted_maintenance_keys(store: PostgresRecordStore, context: str) -> frozen
 
 
 def render_maintained_testing_copy(
-    record: TestingPublicationRecord, *, image_reference: str, hold_web: bool
+    record: TestingPublicationRecord,
+    *,
+    image_reference: str,
+    hold_web: bool,
+    include_max_locks_per_transaction: bool = False,
 ) -> str:
     from control_plane.dokploy.compose import render_odoo_raw_compose_file
 
@@ -278,6 +282,7 @@ def render_maintained_testing_copy(
         mount_workflow_ssh=False,
         isolated_testing=True,
         private_backend_alias=record.plan.candidate.namespace,
+        include_max_locks_per_transaction=include_max_locks_per_transaction,
     )
 
 
