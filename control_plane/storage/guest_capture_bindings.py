@@ -130,6 +130,7 @@ def enrollment_state(
         .order_by(LaunchplaneSecretAuditEventRow.event_id)
     ).all()
     relevant = []
+    relevant_boundaries: set[GuestCaptureBoundary] = set()
     for audit_row in events:
         try:
             pin = guest_capture_credential_from_event(
@@ -144,11 +145,51 @@ def enrollment_state(
             continue
         if pin.boundary in boundaries or pin.secret_ids & lane_ids:
             relevant.append(audit_row.payload)
+            relevant_boundaries.add(pin.boundary)
     return {
         "policies": [policy_row.payload for policy_row in policies],
         "targets": [target_row.payload for target_row in targets],
         "pins": relevant,
+        "pinned_boundaries_in_use": [
+            boundary.model_dump(mode="json")
+            for boundary in sorted(
+                relevant_boundaries & active_capture_boundaries(session),
+                key=lambda boundary: boundary.event_id,
+            )
+        ],
     }
+
+
+def active_capture_boundaries(session: Session) -> set[GuestCaptureBoundary]:
+    from control_plane.storage.postgres import (
+        LaunchplaneProductionBackupPolicyRow,
+        LaunchplaneProductionBackupTargetRow,
+    )
+
+    targets = {
+        row.target_id: ProductionBackupTargetRecord.model_validate(row.payload)
+        for row in session.scalars(
+            select(LaunchplaneProductionBackupTargetRow).where(
+                LaunchplaneProductionBackupTargetRow.status == "active"
+            )
+        )
+    }
+    boundaries = set()
+    for row in session.scalars(
+        select(LaunchplaneProductionBackupPolicyRow).where(
+            LaunchplaneProductionBackupPolicyRow.status == "active"
+        )
+    ):
+        policy = ProductionBackupPolicyRecord.model_validate(row.payload)
+        source = targets.get(policy.fast_snapshot.source_target_id)
+        destination = targets.get(policy.independent_backup.destination_target_id)
+        if source is None or destination is None:
+            continue
+        try:
+            boundaries.add(capture_boundary(policy, source, destination))
+        except ValueError:
+            continue
+    return boundaries
 
 
 def seed_guest_capture_bindings_in_session(

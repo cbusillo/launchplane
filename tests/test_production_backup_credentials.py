@@ -185,7 +185,9 @@ class BackupCredentialHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(replay.json()["replayed"])
             self.assertEqual(replay.json()["result"], result)
             self.assertEqual(self.store.list_secret_records(), records)
-            private = next(record for record in records if record.name == BACKUP_CREDENTIAL_KEYS[0])
+            private = next(
+                record for record in records if record.name.startswith(BACKUP_CREDENTIAL_KEYS[0])
+            )
             value = secrets._decrypt_secret_value(
                 self.store.read_secret_version(private.current_version_id).ciphertext,
                 self.store.read_secret_version(private.current_version_id).key_id,
@@ -321,6 +323,178 @@ class BackupCredentialHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 409, response.text)
         self.assertEqual(self.store.list_secret_records(), before)
         self.assertFalse(self.store.guest_capture_secret_ids())
+
+    async def generate_capture_key(self, operation: str) -> _AsgiResponse:
+        body = self.capture_key_request()
+        review = await self.post(body)
+        self.assertEqual(review.status_code, 202, review.text)
+        body.update(mode="apply", reviewed_plan_sha256=review.json()["result"]["plan_sha256"])
+        return await self.post(body, operation)
+
+    def move_policy_to_guest(self, guest_id: str) -> None:
+        target_id = _source_target().target_id
+        original = capture_boundary(_policy(), _source_target(), _destination_target())
+        if guest_id != original.guest_id:
+            payload = _source_target().model_dump(mode="json")
+            payload.update(target_id=f"{target_id}-{guest_id}", record_id="", target_digest="")
+            payload["destination"]["guest_id"] = guest_id
+            target = type(_source_target()).model_validate(payload)
+            self.store.write_production_backup_target_record(target)
+            target_id = target.target_id
+        current = self.store.list_production_backup_policy_records(status="active")[0]
+        policy = current.model_dump(mode="json")
+        policy.update(
+            record_id="",
+            policy_digest="",
+            policy_revision=current.policy_revision + 1,
+            supersedes_record_id=current.record_id,
+        )
+        policy["fast_snapshot"]["source_target_id"] = target_id
+        policy["independent_backup"]["source_target_id"] = target_id
+        self.store.write_production_backup_policy_record(type(current).model_validate(policy))
+
+    def lane_bindings(self, secret_ids: frozenset[str]) -> set[str]:
+        return {
+            binding.status
+            for binding in self.store.list_secret_bindings()
+            if binding.secret_id in secret_ids
+        }
+
+    async def test_moved_guest_gets_a_replacement_key_and_the_old_key_retires(self) -> None:
+        with patch.dict("os.environ", {"LAUNCHPLANE_MASTER_ENCRYPTION_KEY": "fixture"}):
+            first = await self.generate_capture_key("first-guest")
+            self.assertEqual(first.status_code, 202, first.text)
+            old_boundary = capture_boundary(_policy(), _source_target(), _destination_target())
+            old_pin = self.store.read_guest_capture_binding(old_boundary)
+            assert old_pin is not None
+            self.move_policy_to_guest("205")
+            new_boundary = old_boundary.model_copy(update={"guest_id": "205"})
+            moved = self.store.guest_capture_enrollment_state("example-product", "prod")
+            for candidate in (
+                old_pin.model_copy(update={"boundary": new_boundary}),
+                old_pin.model_copy(
+                    update={
+                        "boundary": old_boundary.model_copy(update={"guest_id": "999"}),
+                        "private_key_secret_id": "unnamed-guest-key",
+                        "known_hosts_secret_id": "unnamed-guest-hosts",
+                    }
+                ),
+            ):
+                with self.subTest(candidate=candidate.boundary), self.assertRaises(ValueError):
+                    validate_guest_capture_enrollment(candidate, moved)
+            review = await self.post(self.capture_key_request())
+            self.assertEqual(review.status_code, 202, review.text)
+            self.assertEqual(
+                review.json()["result"]["retired_capture_keys"][0]["fingerprint"],
+                first.json()["result"]["fingerprint"],
+            )
+            self.assertEqual(
+                review.json()["result"]["retired_guest_boundaries"],
+                [{"host": old_boundary.host, "guest_kind": "lxc", "guest_id": "101"}],
+            )
+            replaced = await self.generate_capture_key("moved-guest")
+            self.assertEqual(replaced.status_code, 202, replaced.text)
+            readback = await _asgi_request(
+                self.app,
+                method="GET",
+                path=self.route.removesuffix("/apply"),
+                headers=_browser_mutation_headers(self.sessions, self.session),
+            )
+        new_pin = self.store.read_guest_capture_binding(new_boundary)
+        assert new_pin is not None
+        self.assertFalse(new_pin.secret_ids & old_pin.secret_ids)
+        self.assertEqual(self.store.read_guest_capture_binding(old_boundary), old_pin)
+        self.assertEqual(
+            {self.store.read_secret_record(i).status for i in old_pin.secret_ids}, {"disabled"}
+        )
+        self.assertEqual(self.lane_bindings(old_pin.secret_ids), {"disabled"})
+        self.assertEqual(
+            [key["public_key"] for key in readback.json()["result"]["generated_capture_keys"]],
+            [replaced.json()["result"]["public_key"]],
+        )
+
+    async def test_moving_back_to_an_earlier_guest_rotates_its_pinned_pair(self) -> None:
+        with patch.dict("os.environ", {"LAUNCHPLANE_MASTER_ENCRYPTION_KEY": "fixture"}):
+            first = await self.generate_capture_key("first-guest")
+            boundary = capture_boundary(_policy(), _source_target(), _destination_target())
+            pin = self.store.read_guest_capture_binding(boundary)
+            assert pin is not None
+            self.move_policy_to_guest("205")
+            moved = await self.generate_capture_key("moved-guest")
+            self.assertEqual(moved.status_code, 202, moved.text)
+            self.move_policy_to_guest("101")
+            back = await self.generate_capture_key("back-again")
+        self.assertEqual(back.status_code, 202, back.text)
+        self.assertEqual(self.store.read_guest_capture_binding(boundary), pin)
+        self.assertNotEqual(
+            back.json()["result"]["public_key"], first.json()["result"]["public_key"]
+        )
+        self.assertEqual(self.lane_bindings(pin.secret_ids), {"configured"})
+        moved_pin = self.store.read_guest_capture_binding(
+            boundary.model_copy(update={"guest_id": "205"})
+        )
+        assert moved_pin is not None
+        self.assertEqual(self.lane_bindings(moved_pin.secret_ids), {"disabled"})
+
+    async def test_replacement_keeps_a_pair_another_product_still_uses(self) -> None:
+        with patch.dict("os.environ", {"LAUNCHPLANE_MASTER_ENCRYPTION_KEY": "fixture"}):
+            self.assertEqual((await self.generate_capture_key("first-guest")).status_code, 202)
+            boundary = capture_boundary(_policy(), _source_target(), _destination_target())
+            pin = self.store.read_guest_capture_binding(boundary)
+            assert pin is not None
+            payload = _policy().model_dump(mode="json")
+            payload.update(
+                product="other", context="other", record_id="", policy_id="", policy_digest=""
+            )
+            self.store.write_production_backup_policy_record(
+                type(_policy()).model_validate(payload)
+            )
+            self.move_policy_to_guest("205")
+            review = await self.post(self.capture_key_request())
+            self.assertEqual(review.status_code, 202, review.text)
+            self.assertEqual(review.json()["result"]["retired_credentials"], [])
+            self.assertEqual((await self.generate_capture_key("moved-guest")).status_code, 202)
+        self.assertEqual(self.lane_bindings(pin.secret_ids), {"configured"})
+        self.assertIsNotNone(
+            self.store.read_guest_capture_binding(boundary.model_copy(update={"guest_id": "205"}))
+        )
+
+    async def test_replacement_refuses_an_endpoint_only_move_and_a_guest_still_named(self) -> None:
+        with patch.dict("os.environ", {"LAUNCHPLANE_MASTER_ENCRYPTION_KEY": "fixture"}):
+            self.assertEqual((await self.generate_capture_key("first-guest")).status_code, 202)
+            records = self.store.list_secret_records()
+            still_named = await self.post(self.capture_key_request())
+            self.assertEqual(still_named.status_code, 409, still_named.text)
+            self.revise_capture_endpoint("new-endpoint.invalid")
+            host_key = self.capture_key_request()["known_hosts"].split(" ", 1)[1]
+            endpoint_only = await self.post(
+                {**self.capture_key_request(), "known_hosts": f"new-endpoint.invalid {host_key}"}
+            )
+            self.assertEqual(endpoint_only.status_code, 409, endpoint_only.text)
+            self.assertIn("endpoint", endpoint_only.json()["error"]["message"])
+        self.assertEqual(self.store.list_secret_records(), records)
+
+    async def test_failed_replacement_keeps_the_old_pair_configured(self) -> None:
+        def fail_after_pin(step: str) -> None:
+            if step == GUEST_CAPTURE_BINDING_WRITE_STEP:
+                raise RuntimeError("injected")
+
+        with patch.dict("os.environ", {"LAUNCHPLANE_MASTER_ENCRYPTION_KEY": "fixture"}):
+            self.assertEqual((await self.generate_capture_key("first-guest")).status_code, 202)
+            pin = self.store.read_guest_capture_binding(
+                capture_boundary(_policy(), _source_target(), _destination_target())
+            )
+            assert pin is not None
+            self.move_policy_to_guest("205")
+            records = self.store.list_secret_records()
+            with patch.object(
+                self.store, "_after_product_authority_bundle_step", side_effect=fail_after_pin
+            ):
+                with self.assertRaises(RuntimeError):
+                    await self.generate_capture_key("failed-move")
+            self.assertEqual(self.store.list_secret_records(), records)
+            self.assertEqual(self.lane_bindings(pin.secret_ids), {"configured"})
+            self.assertEqual((await self.generate_capture_key("failed-move")).status_code, 202)
 
     async def test_reference_rebind_preserves_versions_is_atomic_and_replays(self) -> None:
         with patch(

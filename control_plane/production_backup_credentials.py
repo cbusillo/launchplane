@@ -11,18 +11,15 @@ from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.guest_capture_credentials import CAPTURE_KEYS as BACKUP_CREDENTIAL_KEYS
 from control_plane.guest_capture_credentials import (
     capture_boundary,
+    lane_capture_pins,
     plan_guest_capture_credential,
     validate_guest_capture_enrollment,
 )
-from control_plane.contracts.guest_capture_credential import (
-    guest_capture_credential_from_event,
-    GuestCaptureCredential,
-)
+from control_plane.contracts.guest_capture_credential import GuestCaptureCredential
 from control_plane.contracts.production_backup_authority import (
     ProductionBackupPolicyRecord,
     ProductionBackupTargetRecord,
 )
-from control_plane.contracts.secret_record import SecretAuditEvent
 from control_plane.workflows.ship import utc_now_timestamp
 
 
@@ -137,10 +134,7 @@ def plan_credential_bindings(
     if len(boundaries) > 1:
         raise ValueError("Select one promotion action for guest credential enrollment.")
     boundary = next(iter(boundaries), None)
-    pins = [
-        guest_capture_credential_from_event(SecretAuditEvent.model_validate(value))
-        for value in capture_state["pins"]
-    ]
+    pins = lane_capture_pins(capture_state)
     pinned_elsewhere = {
         identifier for pin in pins if pin.boundary != boundary for identifier in pin.secret_ids
     }

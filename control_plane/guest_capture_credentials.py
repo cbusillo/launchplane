@@ -92,16 +92,16 @@ def plan_guest_capture_credential(
     )
 
 
-def validate_guest_capture_enrollment(
-    candidate: GuestCaptureCredential, state: dict[str, list[dict[str, Any]]]
-) -> None:
+def lane_capture_boundaries(
+    state: dict[str, list[dict[str, Any]]],
+) -> frozenset[GuestCaptureBoundary]:
     targets = {
         target.target_id: target
         for target in (
             ProductionBackupTargetRecord.model_validate(payload) for payload in state["targets"]
         )
     }
-    boundaries = {
+    return frozenset(
         capture_boundary(
             policy,
             targets[policy.fast_snapshot.source_target_id],
@@ -110,13 +110,27 @@ def validate_guest_capture_enrollment(
         for policy in (
             ProductionBackupPolicyRecord.model_validate(payload) for payload in state["policies"]
         )
-    }
-    if candidate.boundary not in boundaries:
-        raise ValueError("Guest enrollment requires the lane's current capture authority.")
-    pins = tuple(
+    )
+
+
+def lane_capture_pins(state: dict[str, list[dict[str, Any]]]) -> tuple[GuestCaptureCredential, ...]:
+    return tuple(
         guest_capture_credential_from_event(SecretAuditEvent.model_validate(value))
         for value in state["pins"]
     )
+
+
+def is_same_guest(first: GuestCaptureBoundary, second: GuestCaptureBoundary) -> bool:
+    endpoint = {"host", "username"}
+    return first.model_dump(exclude=endpoint) == second.model_dump(exclude=endpoint)
+
+
+def validate_guest_capture_enrollment(
+    candidate: GuestCaptureCredential, state: dict[str, list[dict[str, Any]]]
+) -> None:
+    if candidate.boundary not in lane_capture_boundaries(state):
+        raise ValueError("Guest enrollment requires the lane's current capture authority.")
+    pins = lane_capture_pins(state)
     destination = next((pin for pin in pins if pin.boundary == candidate.boundary), None)
     if destination is not None:
         if destination != candidate:
@@ -126,9 +140,7 @@ def validate_guest_capture_enrollment(
     for pin in prior:
         if pin.model_dump(exclude={"boundary"}) != candidate.model_dump(
             exclude={"boundary"}
-        ) or pin.boundary.model_dump(exclude={"host", "username"}) != candidate.boundary.model_dump(
-            exclude={"host", "username"}
-        ):
+        ) or not is_same_guest(pin.boundary, candidate.boundary):
             raise ValueError("These credentials already belong to another guest boundary.")
 
 

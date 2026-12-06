@@ -497,12 +497,14 @@ proposed policy revision, opaque `credential_binding_id` and
 `capture_started: false`; mismatched or stale
 proposals refuse. Without a proposal ID, the route qualifies active authority.
 
-## Initial capture key generation
+## Capture key generation
 
 When a separately approved guest has no capture credential, the existing
 backup-worker-bindings `/apply` route accepts `generate_capture_key: true`
-instead of binding references. It uses the same scoped `product_config.plan`
-and `product_config.apply` authority, and still refuses terminal read identities.
+instead of binding references. This includes a lane whose active policy moved
+to a new guest: generation then also retires the lane's unused pairs. It uses
+the same scoped `product_config.plan` and `product_config.apply` authority, and
+still refuses terminal read identities.
 Creating live-site credentials remains a Director stop boundary; an authorized
 API caller is not evidence of that decision.
 
@@ -518,8 +520,21 @@ After review, apply with that digest and an original idempotency key. Launchplan
 generates an ED25519 key in server memory and encrypts its private half directly
 into `launchplane_worker`, `context_instance` custody for the product's recorded
 production lane. The host pin, both generic worker bindings, complete guest pin
-and public-only success receipt commit together. Existing credentials cannot be
-replaced, and an already enrolled guest must reuse its pinned pair. There is no
+and public-only success receipt commit together. Each generated pair is named for
+its guest boundary and pinned to that one guest, storage and snapshot prefix.
+
+Generation retires each of the lane's current pairs whose pins no active policy
+of any product names any more; a pair another policy still uses stays. An
+endpoint-only move to a guest a pair is already pinned to refuses: rebind that
+pair instead. Retiring disables the pair's records and bindings in the same
+commit, so its old guest pins can no longer resolve a key. The dry run and
+apply report the retired credential names, the public fingerprint of retired
+generated keys, and the old guests in `retired_credentials`,
+`retired_capture_keys` and `retired_guest_boundaries`: remove that key's
+forced-command line from those guests' hosts through the host-admin path.
+Moving back to a guest whose generated pair was retired generates a new key
+into that pair under its existing pin. An already enrolled guest must reuse its
+pinned pair, and a pair cannot be bound to another guest. There is no
 private-key input, file, download, application delivery or plaintext readback.
 The key uses cryptography's [OpenSSH serialization](https://cryptography.io/en/stable/hazmat/primitives/asymmetric/serialization/).
 
