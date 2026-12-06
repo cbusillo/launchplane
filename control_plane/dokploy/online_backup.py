@@ -10,24 +10,43 @@ import re
 import shutil
 import stat
 import subprocess
-import tarfile
 import tempfile
 from pathlib import Path
 
 import psycopg2
 
 
-def digest_file(path, algorithm="sha256"):
-    digest = hashlib.new(algorithm)
+def digest_file(path, *algorithms):
+    digests = [hashlib.new(algorithm) for algorithm in algorithms or ("sha256",)]
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+            for digest in digests:
+                digest.update(chunk)
+    values = [digest.hexdigest() for digest in digests]
+    return values[0] if len(values) == 1 else values
 
 
 def sync_file(path):
     with path.open("rb") as handle:
         os.fsync(handle.fileno())
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def verify_and_sync_pins_after_dump(pin_root, references):
+    for fname, reference in references.items():
+        pinned = pin_root / fname
+        sha1, sha256 = digest_file(pinned, "sha1", "sha256")
+        if pinned.stat().st_size != reference["file_size"] or sha1 != reference["checksum"]:
+            raise RuntimeError("Attachment integrity failed")
+        sync_file(pinned)
+        reference["sha256"] = sha256
 
 
 capture_claim_owned=False
@@ -74,7 +93,7 @@ def capture():
         application_name="launchplane-online-backup",
     )
     dump_path = backup_dir / (database_name + ".dump")
-    archive_path = backup_dir / (database_name + "-filestore.tar.gz")
+    artifact_path = backup_dir / (database_name + "-filestore")
     inventory_path = backup_dir / "attachments.json"
     manifest_path = backup_dir / "manifest.json"
     pin_parent = Path(tempfile.mkdtemp(prefix=".filestore-snapshot-", dir=backup_dir))
@@ -82,6 +101,7 @@ def capture():
     pin_root.mkdir()
     references = {}
     attachment_count = 0
+    published = False
     try:
         # A separate lock transaction lets attachment writers and Odoo's SHARE-mode
         # GC resume while the exported snapshot remains alive for pg_dump.
@@ -124,13 +144,6 @@ def capture():
                             os.link(source, destination, follow_symlinks=False)
                             references[fname] = reference
                     fence.commit()
-                    for fname, reference in references.items():
-                        pinned = pin_root / fname
-                        if (
-                            pinned.stat().st_size != reference["file_size"]
-                            or digest_file(pinned, "sha1") != reference["checksum"]
-                        ):
-                            raise RuntimeError("Attachment integrity failed")
                     dump_environment = dict(os.environ, PGPASSWORD=connection_values["password"])
                     subprocess.run(
                         [
@@ -156,60 +169,49 @@ def capture():
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             pass_fds=(capture_lock,) if capture_lock is not None else (),
         )
-        with tarfile.open(archive_path, "w:gz", dereference=True) as archive:
-            archive.add(pin_root, arcname=database_name)
-        # Read back archived bytes as well as the pins before publishing success.
-        seen = set()
-        with tarfile.open(archive_path, "r:gz") as archive:
-            for member in archive:
-                if not member.isfile():
-                    continue
-                fname = member.name.removeprefix(database_name + "/")
-                reference = references[fname]
-                handle = archive.extractfile(member)
-                digest = hashlib.sha1()
-                with handle:
-                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                        digest.update(chunk)
-                if member.size != reference["file_size"] or digest.hexdigest() != reference["checksum"]:
-                    raise RuntimeError("Archived attachment integrity failed")
-                seen.add(fname)
-        if seen != references.keys():
-            raise RuntimeError("Incomplete filestore archive")
+        verify_and_sync_pins_after_dump(pin_root, references)
         inventory_path.write_text(json.dumps(references, sort_keys=True), encoding="utf-8")
+        for folder in (*{(pin_root / fname).parent for fname in references}, pin_root, pin_parent):
+            sync_directory(folder)
+        pin_parent.rename(artifact_path)
+        pin_parent = artifact_path
+        sync_directory(backup_dir)
+        inventory_sha256 = digest_file(inventory_path)
         evidence = dict(
-            schema_version=2,
+            schema_version=3,
             backup_record_id=os.environ["BACKUP_RECORD_ID"],
             database_name=database_name,
             database_dump_sha256=digest_file(dump_path),
-            filestore_archive_sha256=digest_file(archive_path),
+            filestore_archive_sha256=inventory_sha256,
             database_dump_size=dump_path.stat().st_size,
-            filestore_archive_size=archive_path.stat().st_size,
+            filestore_archive_size=inventory_path.stat().st_size,
             consistency_protocol="postgres-exported-snapshot-odoo-hardlinks-v1",
             postgres_snapshot_id=snapshot_id,
             recovery_point_at=recovery_point.isoformat(),
             image_id=image_id,
             attachment_count=attachment_count,
             attachment_file_count=len(references),
-            attachment_inventory_sha256=digest_file(inventory_path),
+            attachment_inventory_sha256=inventory_sha256,
         )
         manifest = dict(
             evidence, backup_dir=str(backup_dir), database_dump_path=str(dump_path),
-            filestore_archive_path=str(archive_path), manifest_path=str(manifest_path),
+            filestore_archive_path=str(artifact_path), manifest_path=str(manifest_path),
             captured_at=recovery_point.isoformat(),
             backup_nonce=os.environ['BACKUP_NONCE'],
         )
-        for artifact in (dump_path, archive_path, inventory_path):
+        for artifact in (dump_path, inventory_path):
             sync_file(artifact)
         temporary_manifest = backup_dir / ".manifest.json"
         temporary_manifest.write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
         sync_file(temporary_manifest)
         os.replace(temporary_manifest, manifest_path)
+        published = True
         result = dict(evidence, backup_nonce=os.environ["BACKUP_NONCE"])
         encoded = base64.b64encode(json.dumps(result, sort_keys=True).encode()).decode("ascii")
         print(os.environ["RESULT_MARKER"] + "=" + encoded, flush=True)
     finally:
-        shutil.rmtree(pin_parent)
+        if not published:
+            shutil.rmtree(pin_parent)
 
 
 try:
@@ -231,3 +233,81 @@ except Exception:
 finally:
     if capture_lock is not None: os.close(capture_lock)
 """
+
+
+PINNED_FILESTORE_PROGRAM = r"""
+def read_pinned_filestore(artifact, database_name, references, copy_to=None, owner=None):
+    import hashlib, os, re, stat
+
+    def opened(path, flags):
+        return os.open(path, flags | os.O_NOFOLLOW)
+
+    top = artifact / database_name
+    if artifact.is_symlink() or not artifact.is_dir() or os.listdir(artifact) != [database_name]:
+        raise ValueError("pinned filestore layout")
+    if top.is_symlink() or not top.is_dir():
+        raise ValueError("pinned filestore layout")
+    members, unpacked, seen = 1, 0, set()
+    folders = [(top, copy_to / database_name if copy_to else None)]
+    for prefix in sorted(os.listdir(top)):
+        folder = top / prefix
+        if not re.fullmatch("[0-9a-f]{2}", prefix) or folder.is_symlink() or not folder.is_dir():
+            raise ValueError("pinned filestore layout")
+        folders.append((folder, copy_to / database_name / prefix if copy_to else None))
+    for folder, destination in folders:
+        if destination is not None:
+            destination.mkdir(mode=0o700)
+    for folder, destination in folders[1:]:
+        members += 1
+        for name in sorted(os.listdir(folder)):
+            fname = folder.name + "/" + name
+            reference = references.get(fname)
+            if not isinstance(reference, dict) or fname != str(reference.get("checksum"))[:2] + "/" + str(reference.get("checksum")):
+                raise ValueError("pinned file is not in the inventory")
+            descriptor = opened(folder / name, os.O_RDONLY)
+            with os.fdopen(descriptor, "rb") as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size != reference.get("file_size"):
+                    raise ValueError("pinned file differs from the inventory")
+                output = None
+                if destination is not None:
+                    output = os.fdopen(opened(destination / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL), "wb")
+                sha1, sha256 = hashlib.sha1(), hashlib.sha256()
+                try:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        sha1.update(chunk)
+                        sha256.update(chunk)
+                        if output is not None:
+                            output.write(chunk)
+                finally:
+                    if output is not None:
+                        output.close()
+            if sha1.hexdigest() != reference["checksum"] or sha256.hexdigest() != reference.get("sha256"):
+                raise ValueError("pinned file differs from the inventory")
+            if destination is not None:
+                os.chmod(destination / name, info.st_mode & 0o777)
+                os.chown(destination / name, owner.st_uid, owner.st_gid)
+            seen.add(fname)
+            members += 1
+            unpacked += info.st_size
+    if seen != references.keys():
+        raise ValueError("pinned filestore is incomplete")
+    for folder, destination in folders:
+        if destination is not None:
+            os.chmod(destination, folder.stat().st_mode & 0o777)
+            os.chown(destination, owner.st_uid, owner.st_gid)
+    return members, unpacked
+"""
+
+
+PINNED_FILESTORE_DIGEST_PROGRAM = (
+    PINNED_FILESTORE_PROGRAM
+    + r"""
+import hashlib, json, sys
+from pathlib import Path
+artifact = Path(sys.argv[1])
+inventory = (artifact.parent / "attachments.json").read_bytes()
+read_pinned_filestore(artifact, sys.argv[2], json.loads(inventory))
+print(hashlib.sha256(inventory).hexdigest())
+"""
+)

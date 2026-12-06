@@ -318,7 +318,7 @@ def build_odoo_prod_backup_restore_plan(
         "image_reference": image_reference,
         "database_name": database_name,
         "database_dump_path": expected_paths.get("database_dump_path", ""),
-        "filestore_archive_path": expected_paths.get("filestore_archive_path", ""),
+        "filestore_archive_path": proof.paths.get("filestore_archive_path", ""),
         "manifest_path": expected_paths.get("manifest_path", ""),
         **verification_evidence,
         "old_db_volume": request.expected_old_db_volume,

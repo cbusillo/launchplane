@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from control_plane.contracts.backup_gate_record import BackupGateRecord
+from control_plane.contracts.odoo_online_backup import (
+    odoo_backup_paths_for_record,
+    odoo_filestore_artifact_path,
+)
 from control_plane.workflows.odoo_prod_backup_gate import (
     BACKUP_VERIFICATION_SOURCE,
     VERIFIABLE_BACKUP_GATE_SOURCES,
@@ -21,6 +25,7 @@ class OdooBackupRestoreProof:
     verification_record: BackupGateRecord | None
     evidence: dict[str, object]
     blockers: tuple[str, ...]
+    paths: dict[str, str]
 
 
 def read_odoo_backup_restore_proof(
@@ -44,6 +49,7 @@ def read_odoo_backup_restore_proof(
         blockers=blockers,
     )
     if backup_record is not None:
+        expected_paths = odoo_backup_paths_for_record(expected_paths, backup_record.evidence)
         _validate_backup_gate_paths(
             record=backup_record,
             expected_paths=expected_paths,
@@ -64,7 +70,9 @@ def read_odoo_backup_restore_proof(
         expected_paths=expected_paths,
         blockers=blockers,
     )
-    return OdooBackupRestoreProof(backup_record, verification_record, evidence, tuple(blockers))
+    return OdooBackupRestoreProof(
+        backup_record, verification_record, evidence, tuple(blockers), expected_paths
+    )
 
 
 def odoo_backup_paths(
@@ -83,7 +91,7 @@ def odoo_backup_paths(
         "backup_root": backup_root,
         "backup_dir": backup_dir,
         "database_dump_path": f"{backup_dir}/{database_name}.dump",
-        "filestore_archive_path": f"{backup_dir}/{database_name}-filestore.tar.gz",
+        "filestore_archive_path": odoo_filestore_artifact_path(backup_dir, database_name),
         "manifest_path": f"{backup_dir}/manifest.json",
     }
 

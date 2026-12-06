@@ -4,6 +4,8 @@
       <w>contextlib</w>
       <w>dokploy</w>
       <w>etag</w>
+      <w>fname</w>
+      <w>hexdigest</w>
       <w>launchplane</w>
       <w>mountpoint</w>
       <w>regprocedure</w>

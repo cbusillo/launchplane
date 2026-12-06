@@ -2082,7 +2082,7 @@ provider message or rollback health exception is embedded in the detail.
   script text. The gate operation's own reads need the grant that ran it or
   return only its code.
 - Odoo prod backup-gate records are created by the Launchplane Odoo driver after
-  a real compose-local DB dump and filestore archive capture. They should not be
+  a real compose-local DB dump and filestore capture. They should not be
   synthesized with generic admin assertions for release drills. Passing
   records include the request nonce, exact backup/database identity, non-empty
   artifact sizes, and SHA-256 values returned by the exact Dokploy schedule

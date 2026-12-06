@@ -25,7 +25,10 @@ from control_plane.contracts.odoo_cutover import (
     OdooSlotReadiness,
 )
 from control_plane.contracts.odoo_cutover_lane import OdooCutoverLane
-from control_plane.contracts.odoo_online_backup import OdooProdBackupCaptureEvidence
+from control_plane.contracts.odoo_online_backup import (
+    OdooProdBackupCaptureEvidence,
+    odoo_filestore_artifact_path,
+)
 from control_plane.contracts.odoo_website_settings import OdooWebsiteSettingsIntent
 from control_plane.contracts.prepared_public_site import (
     CapturedPublicResponse,
@@ -1240,10 +1243,9 @@ class BoundOdooCutoverHost:
             filestore_path=self.runtime.filestore_path,
             backup_dir=directory,
             database_dump_path=directory + "/" + plan.old.binding.database + ".dump",
-            filestore_archive_path=directory
-            + "/"
-            + plan.old.binding.database
-            + "-filestore.tar.gz",
+            filestore_archive_path=odoo_filestore_artifact_path(
+                directory, plan.old.binding.database, capture.schema_version
+            ),
             manifest_path=directory + "/manifest.json",
             capture_evidence={
                 key: str(value)
@@ -1279,7 +1281,9 @@ class BoundOdooCutoverHost:
             database_uuid=plan.old.runtime_identity.database_uuid,
             dump_sha256=capture.database_dump_sha256,
             database=plan.old.binding.database,
-            filestore=directory + "/" + plan.old.binding.database + "-filestore.tar.gz",
+            filestore=odoo_filestore_artifact_path(
+                directory, plan.old.binding.database, capture.schema_version
+            ),
             filestore_sha256=capture.filestore_archive_sha256,
             timeout_seconds=self.runtime.operation_timeout_seconds,
             authority_directory=self.runtime.authority_directory,
@@ -1387,7 +1391,9 @@ class BoundOdooCutoverHost:
             database_uuid=plan.old.runtime_identity.database_uuid,
             dump_sha256=capture.database_dump_sha256,
             database=plan.old.binding.database,
-            filestore=directory + "/" + plan.old.binding.database + "-filestore.tar.gz",
+            filestore=odoo_filestore_artifact_path(
+                directory, plan.old.binding.database, capture.schema_version
+            ),
             filestore_sha256=capture.filestore_archive_sha256,
             timeout_seconds=self.runtime.operation_timeout_seconds,
             authority_directory=self.runtime.authority_directory,
