@@ -24,6 +24,10 @@ from control_plane.testing_activation import (
 )
 from control_plane.disposable_lanes import resolve_disposable_observation_binding
 from control_plane.contracts.canonical_json import canonical_json_sha256
+from control_plane.contracts.deploy_reference import (
+    canonical_docker_image_repository,
+    docker_image_repository,
+)
 from control_plane.contracts.runtime_identity import (
     runtime_identity_env,
     COMPOSE_IMAGE_REFERENCE_ENV_KEYS,
@@ -139,9 +143,16 @@ def inspect_retained_compose(spec: dict[str, Any], docker: Callable[..., str]) -
             backing == path or backing in path.parents or path in backing.parents for path in paths
         ) or (backing.exists() and (backing.stat().st_dev, backing.stat().st_ino) in identities)
 
+    def repository_digest(reference: str) -> tuple[str, str]:
+        name_and_tag, _, digest = reference.rpartition("@")
+        return canonical_docker_image_repository(name_and_tag), digest
+
     def image_facts(identifier: str, required: set[str]) -> dict[str, Any]:
         image = read("image", "inspect", identifier)[0]
-        if image["Id"] != identifier or not required <= set(image["RepoDigests"]):
+        digests = {repository_digest(value) for value in image["RepoDigests"]}
+        if image["Id"] != identifier or any(
+            repository_digest(reference) not in digests for reference in required
+        ):
             raise ValueError("Actual image identity unavailable")
         return {
             "Id": image["Id"],
@@ -637,6 +648,10 @@ COMPOSE_RESOURCE_PROGRAM = (
     + f"NATIVE_PROGRAM_SOURCE_SITE_LIMIT={native_copy_stream.NATIVE_PROGRAM_SOURCE_SITE_LIMIT}\n"
     + f"NATIVE_READ_PREDICATE={ReadbackPredicate.NATIVE_READ.value!r}\n"
     + inspect.getsource(docker_daemon_authorization_denied)
+    + "\n"
+    + inspect.getsource(docker_image_repository)
+    + "\n"
+    + inspect.getsource(canonical_docker_image_repository)
     + "\n"
     + inspect.getsource(inspect_retained_compose)
     + r"""

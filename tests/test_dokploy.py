@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 import click
+import yaml
 from click.testing import CliRunner, Result
 from pydantic import ValidationError
 
@@ -4804,6 +4805,16 @@ class LaunchplaneServiceDeployTests(unittest.TestCase):
         self.assertEqual(websocket_ports(), {"8072"})
         self.assertEqual(websocket_ports(workers=6), {"8072"})
         self.assertEqual(websocket_ports(workers=0), set())
+
+    def test_render_odoo_database_image_pins_a_postgres_release_and_base(self) -> None:
+        compose_file = control_plane_dokploy.render_odoo_raw_compose_file(
+            image_reference="ghcr.io/example/odoo@sha256:" + "a" * 64,
+            hold_web_until_integration_readback=False,
+        )
+        self.assertRegex(
+            yaml.safe_load(compose_file)["services"]["database"]["image"],
+            r"^postgres:[0-9]+-[a-z0-9]+@sha256:[0-9a-f]{64}$",
+        )
 
     def test_render_odoo_raw_compose_file_omits_traefik_labels_without_domains(self) -> None:
         compose_file = control_plane_dokploy.render_odoo_raw_compose_file(

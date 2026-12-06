@@ -267,6 +267,17 @@ class RetainedComposeInspectionTests(unittest.TestCase):
         self.images[row["Image"]]["RepoDigests"] = [image]
         self.assertTrue(inspect_retained_compose(self.spec, self.docker))
 
+    def test_pinned_database_accepts_docker_hub_alias_with_the_same_digest(self) -> None:
+        row = self.rows["2" * 64]
+        digest = f"sha256:{'a' * 64}"
+        image = f"docker.io/library/postgres:17-trixie@{digest}"
+        self.spec["render"]["services"]["database"]["image"] = row["Config"]["Image"] = image
+        self.images[row["Image"]]["RepoDigests"] = [f"other.example/library/postgres@{digest}"]
+        with self.assertRaises(ValueError):
+            inspect_retained_compose(self.spec, self.docker)
+        self.images[row["Image"]]["RepoDigests"] = [f"postgres@{digest}"]
+        self.assertTrue(inspect_retained_compose(self.spec, self.docker))
+
     def test_read_only_administrative_parents_keep_exact_and_writable_mounts_protected(
         self,
     ) -> None:
