@@ -116,12 +116,12 @@ class CutoverRestoreProbeTests(unittest.TestCase):
             self.commands.append((argv, kwargs))
             if intercept is not None:
                 intercept(argv)
-            output = b""
+            stdout = b""
             status = 0
             if argv[1] == "ps" and live:
-                output = self.container.encode()
+                stdout = self.container.encode()
             elif argv[1] == "inspect":
-                output = json.dumps(
+                stdout = json.dumps(
                     [
                         {
                             "Config": {
@@ -155,17 +155,17 @@ class CutoverRestoreProbeTests(unittest.TestCase):
                     ]
                 ).encode()
             elif argv[1] == "run":
-                output = self.container.encode()
+                stdout = self.container.encode()
                 if failure == "allocation":
                     status = 1
                 elif failure == "allocation-timeout":
                     raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             elif "pg_database_size" in argv[-1]:
-                output = b"100000"
+                stdout = b"100000"
             elif "df" in argv:
-                output = b"Filesystem 1-blocks Used Available Capacity Mounted\nx 100000000 100 99999900 1% /data"
+                stdout = b"Filesystem 1-blocks Used Available Capacity Mounted\nx 100000000 100 99999900 1% /data"
                 if failure == "space":
-                    output = (
+                    stdout = (
                         b"Filesystem 1-blocks Used Available Capacity Mounted\nx 100 99 1 99% /data"
                     )
             elif "sha256sum" in argv:
@@ -174,15 +174,15 @@ class CutoverRestoreProbeTests(unittest.TestCase):
                     if argv[-1] == self.request["dump"]
                     else "filestore_sha256"
                 )
-                output = (str(self.request[field]) + "  artifact").encode()
+                stdout = (str(self.request[field]) + "  artifact").encode()
             elif self.request["filestore"] in argv:
-                output = str(self.request["filestore_sha256"]).encode()
+                stdout = str(self.request["filestore_sha256"]).encode()
             elif argv[-1].startswith("SELECT store_fname"):
-                output = (
+                stdout = (
                     ("dd/" + self.checksum + "|" + self.checksum + "\n") * self.attachment_count
                 ).encode()
             elif argv[-1].startswith("SELECT value"):
-                output = str(self.request["database_uuid"]).encode()
+                stdout = str(self.request["database_uuid"]).encode()
             elif "sha1sum" in argv and failure == "attachment":
                 status = 1
             elif "pg_restore" in argv:
@@ -193,7 +193,7 @@ class CutoverRestoreProbeTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             if argv[1] == "rm":
                 live = False
-            return subprocess.CompletedProcess(argv, status, stdout=output)
+            return subprocess.CompletedProcess(argv, status, stdout=stdout)
 
         source = Mock(stdout=io.BytesIO(b"archive"))
         source.wait.return_value = 0
