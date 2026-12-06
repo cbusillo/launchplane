@@ -72,6 +72,7 @@ REHEARSAL_SHAPE_KEYS = frozenset(
         "POSTGRES_SHARED_BUFFERS",
         "POSTGRES_EFFECTIVE_CACHE_SIZE",
         "POSTGRES_WORK_MEM",
+        "POSTGRES_MAX_LOCKS_PER_TRANSACTION",
         "POSTGRES_MAINTENANCE_WORK_MEM",
         "POSTGRES_MAX_WAL_SIZE",
         "POSTGRES_MIN_WAL_SIZE",
@@ -500,6 +501,7 @@ def rehearsal_host_spec(
                 publish_host_ports=False,
                 mount_workflow_ssh=False,
                 isolated_testing=True,
+                include_max_locks_per_transaction="POSTGRES_MAX_LOCKS_PER_TRANSACTION" in shape,
             )
         )
         for service in ("web", "script-runner"):

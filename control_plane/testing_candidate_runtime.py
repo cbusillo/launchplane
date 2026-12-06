@@ -478,6 +478,7 @@ def candidate_runtime_inputs(
             isolated_testing=True,
             private_backend_alias=allocation.namespace,
             runtime_port=profile.runtime_port,
+            include_max_locks_per_transaction="POSTGRES_MAX_LOCKS_PER_TRANSACTION" in values,
         ),
         runtime_environment=values,
         workflow_environment=workflow.inline_environment,

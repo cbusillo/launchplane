@@ -4120,6 +4120,11 @@ versions under the new image. Rebuild affected indexes before refreshing
 database and named collation versions, then verify both the running digest
 and the collation readback before resuming writes. [PostgreSQL collation maintenance](https://www.postgresql.org/docs/17/sql-altercollation.html)
 
+Set the non-secret lane setting `POSTGRES_MAX_LOCKS_PER_TRANSACTION` to change
+the database's lock-table capacity at the next ordinary deployment. An unset
+setting leaves the Compose unchanged and uses PostgreSQL's default of 64.
+Setting this value alone does not deploy or restart the database.
+
 ### Stable replacement planning
 
 For stable Odoo target replacement planning, use the read-only dry-run command

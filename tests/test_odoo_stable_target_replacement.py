@@ -1611,6 +1611,11 @@ class OdooStableTargetReplacementTests(unittest.TestCase):
         cases: tuple[dict[str, Any], ...] = (
             {"name": "matching"},
             {
+                "name": "pending lock capacity change",
+                "settings": {"POSTGRES_MAX_LOCKS_PER_TRANSACTION": "1024"},
+                "match": False,
+            },
+            {
                 "name": "completed isolated generation",
                 "generation": fresh,
                 "compose": isolated_compose,
@@ -1752,6 +1757,14 @@ class OdooStableTargetReplacementTests(unittest.TestCase):
                             target_id_record=_target_id_record(),
                             inventory=case.get("inventory", _inventory()),
                             artifact_manifest=case.get("manifest", manifest),
+                            runtime_environment_records=tuple(
+                                record.model_copy(
+                                    update={"env": {**record.env, **case.get("settings", {})}}
+                                )
+                                if record.scope == "instance"
+                                else record
+                                for record in _runtime_environment_records_for_profile(_profile())
+                            ),
                         ),
                         request=OdooStableTargetReplacementRequest(
                             product=_profile().product,
@@ -2338,6 +2351,7 @@ class OdooStableTargetReplacementTests(unittest.TestCase):
             image_reference="ghcr.io/cbusillo/odoo-tenant-cm@sha256:artifact",
             domain_hosts=("cm-testing.shinycomputers.com",),
             runtime_port=8069,
+            include_max_locks_per_transaction=True,
         )
 
         def _sync_source(*, compose_file: str, **_: object) -> dict[str, str]:
@@ -2380,7 +2394,9 @@ class OdooStableTargetReplacementTests(unittest.TestCase):
             ),
             patch(
                 "control_plane.workflows.odoo_stable_target_replacement.control_plane_runtime_environments.resolve_site_runtime_environment",
-                return_value=_site_environment({"ODOO_WORKERS": "2"}),
+                return_value=_site_environment(
+                    {"ODOO_WORKERS": "2", "POSTGRES_MAX_LOCKS_PER_TRANSACTION": "1024"}
+                ),
             ),
             patch(
                 "control_plane.workflows.odoo_stable_target_replacement.dokploy_compose.sync_dokploy_compose_raw_source",
@@ -2388,7 +2404,7 @@ class OdooStableTargetReplacementTests(unittest.TestCase):
             ) as sync_source,
             patch(
                 "control_plane.workflows.odoo_stable_target_replacement.dokploy_compose.render_odoo_raw_compose_file",
-                return_value=rendered_compose_file,
+                wraps=control_plane_dokploy.render_odoo_raw_compose_file,
             ) as render_compose,
             patch(
                 "control_plane.workflows.odoo_stable_target_replacement.dokploy_compose.ensure_compose_web_domain_route"
@@ -2464,8 +2480,17 @@ class OdooStableTargetReplacementTests(unittest.TestCase):
             isolated_testing=False,
             domain_certificate_type="none",
             workers=2,
+            include_max_locks_per_transaction=True,
         )
         sync_source.assert_called_once()
+        from control_plane.testing_activation_compose import interpolate
+
+        database_command = yaml.safe_load(persisted_compose_file)["services"]["database"]["command"]
+        environment = control_plane_dokploy.parse_dokploy_env_text(persisted_env)
+        self.assertIn(
+            "max_locks_per_transaction=1024",
+            [interpolate(arg, environment) for arg in database_command],
+        )
         self.assertEqual(sync_source.call_args.kwargs["compose_name"], "cm-testing")
         ensure_domain.assert_called_once_with(
             host="host",

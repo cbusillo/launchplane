@@ -1344,12 +1344,14 @@ def _render_replacement_compose(
     published_copy: TestingPublicationRecord | None,
     generation: FreshOdooTestingGeneration | None,
     workers: int | None = None,
+    include_max_locks_per_transaction: bool = False,
 ) -> str:
     if published_copy is not None:
         return render_maintained_testing_copy(
             published_copy,
             image_reference=image_reference,
             hold_web=web_held_until_integration_readback(instance),
+            include_max_locks_per_transaction=include_max_locks_per_transaction,
         )
     return dokploy_compose.render_odoo_raw_compose_file(
         image_reference=image_reference,
@@ -1361,6 +1363,7 @@ def _render_replacement_compose(
         isolated_testing=generation is not None,
         domain_certificate_type=generation.certificate_type if generation is not None else "none",
         workers=workers,
+        include_max_locks_per_transaction=include_max_locks_per_transaction,
     )
 
 
@@ -1842,6 +1845,8 @@ def build_odoo_stable_target_replacement_plan(
                 runtime_port=profile.runtime_port,
                 published_copy=published_copy,
                 generation=None,
+                include_max_locks_per_transaction="POSTGRES_MAX_LOCKS_PER_TRANSACTION"
+                in recorded_runtime_values,
             )
             provider_identity = parse_runtime_identity_payload(
                 live_runtime_values.get("LAUNCHPLANE_RUNTIME_IDENTITY_JSON")
@@ -1872,6 +1877,8 @@ def build_odoo_stable_target_replacement_plan(
                         published_copy=published_copy,
                         generation=generation,
                         workers=dokploy_compose.lane_odoo_workers(recorded_runtime_values),
+                        include_max_locks_per_transaction="POSTGRES_MAX_LOCKS_PER_TRANSACTION"
+                        in recorded_runtime_values,
                     )
                     current_target.compose_matches_generated = _provider_compose_matches_generated(
                         live_target_payload, rendered_compose
@@ -2726,6 +2733,8 @@ def execute_odoo_stable_target_replacement_apply(
             published_copy=published_copy,
             generation=generation,
             workers=dokploy_compose.lane_odoo_workers(runtime_environment_values),
+            include_max_locks_per_transaction="POSTGRES_MAX_LOCKS_PER_TRANSACTION"
+            in runtime_environment_values,
         )
         current_env_map = dokploy_api.parse_dokploy_env_text(str(target_payload.get("env") or ""))
         current_identity = _runtime_identity_map(current_env_map)
