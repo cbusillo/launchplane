@@ -150,10 +150,13 @@ def enrollment_state(
         "policies": [policy_row.payload for policy_row in policies],
         "targets": [target_row.payload for target_row in targets],
         "pins": relevant,
-        "pinned_boundaries_in_use": sorted(
-            boundary.event_id
-            for boundary in relevant_boundaries & active_capture_boundaries(session)
-        ),
+        "pinned_boundaries_in_use": [
+            boundary.model_dump(mode="json")
+            for boundary in sorted(
+                relevant_boundaries & active_capture_boundaries(session),
+                key=lambda boundary: boundary.event_id,
+            )
+        ],
     }
 
 

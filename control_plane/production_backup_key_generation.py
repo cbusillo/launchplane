@@ -76,8 +76,11 @@ def unused_capture_pairs(
         raise ValueError("Pin the lane's existing capture credentials before replacing them.")
     if any(pin.boundary != boundary and is_same_guest(pin.boundary, boundary) for pin in pins):
         raise ValueError("Only the capture endpoint changed; rebind the existing pair.")
-    in_use = set(capture_state["pinned_boundaries_in_use"])
-    kept = frozenset().union(*(pin.secret_ids for pin in pins if pin.boundary.event_id in in_use))
+    in_use = {
+        GuestCaptureBoundary.model_validate(value)
+        for value in capture_state["pinned_boundaries_in_use"]
+    }
+    kept = frozenset().union(*(pin.secret_ids for pin in pins if pin.boundary in in_use))
     retired_pins = tuple(pin for pin in pins if not pin.secret_ids & kept)
     retiring_ids = configured_ids & frozenset().union(*(pin.secret_ids for pin in retired_pins))
     retiring_records = tuple(record for record in records if record.secret_id in retiring_ids)

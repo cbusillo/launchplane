@@ -333,7 +333,8 @@ class BackupCredentialHttpTests(unittest.IsolatedAsyncioTestCase):
 
     def move_policy_to_guest(self, guest_id: str) -> None:
         target_id = _source_target().target_id
-        if guest_id != _source_target().destination.guest_id:
+        original = capture_boundary(_policy(), _source_target(), _destination_target())
+        if guest_id != original.guest_id:
             payload = _source_target().model_dump(mode="json")
             payload.update(target_id=f"{target_id}-{guest_id}", record_id="", target_digest="")
             payload["destination"]["guest_id"] = guest_id
