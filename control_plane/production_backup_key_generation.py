@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from control_plane.contracts.guest_capture_credential import (
+    GUEST_CAPTURE_BINDING_PREFIX,
     GuestCaptureBoundary,
     GuestCaptureCredential,
 )
@@ -19,7 +20,6 @@ from control_plane.guest_capture_credentials import (
     CAPTURE_KEYS,
     capture_boundary,
     is_same_guest,
-    lane_capture_boundaries,
     lane_capture_pins,
     plan_guest_capture_credential,
     validate_guest_capture_enrollment,
@@ -51,11 +51,15 @@ class CaptureKeyGenerationPlan(NamedTuple):
     retiring: RetiringCapturePair
 
 
+BOUNDARY_NAME_DIGITS = 8
+
+
 def generated_capture_key_name(key: str, boundary: GuestCaptureBoundary) -> str:
-    return f"{key}_{boundary.guest_kind.upper()}{boundary.guest_id}"
+    digest = boundary.event_id.removeprefix(GUEST_CAPTURE_BINDING_PREFIX)[:BOUNDARY_NAME_DIGITS]
+    return f"{key}_{boundary.guest_kind.upper()}{boundary.guest_id}_{digest.upper()}"
 
 
-def capture_pair_to_retire(
+def unused_capture_pairs(
     boundary: GuestCaptureBoundary,
     records: tuple[SecretRecord, ...],
     bindings: tuple[SecretBinding, ...],
@@ -66,18 +70,24 @@ def capture_pair_to_retire(
         for binding in bindings
         if binding.binding_key in CAPTURE_KEYS and binding.status == "configured"
     )
-    if not configured:
-        return RetiringCapturePair()
-    pair = frozenset(binding.secret_id for binding in configured)
-    pins = tuple(pin for pin in lane_capture_pins(capture_state) if pin.secret_ids & pair)
-    pair_records = tuple(record for record in records if record.secret_id in pair)
-    if not pins or any(pin.secret_ids != pair for pin in pins) or len(pair_records) != len(pair):
-        raise ValueError("Only a capture key pinned to one earlier guest can be replaced.")
-    if any(pin.boundary in lane_capture_boundaries(capture_state) for pin in pins):
-        raise ValueError("The current capture key still serves an active backup policy.")
-    if any(is_same_guest(pin.boundary, boundary) for pin in pins):
+    configured_ids = frozenset(binding.secret_id for binding in configured)
+    pins = tuple(pin for pin in lane_capture_pins(capture_state) if pin.secret_ids & configured_ids)
+    if not configured_ids <= frozenset().union(*(pin.secret_ids for pin in pins)):
+        raise ValueError("Pin the lane's existing capture credentials before replacing them.")
+    if any(pin.boundary != boundary and is_same_guest(pin.boundary, boundary) for pin in pins):
         raise ValueError("Only the capture endpoint changed; rebind the existing pair.")
-    return RetiringCapturePair(pair_records, configured, pins)
+    in_use = set(capture_state["pinned_boundaries_in_use"])
+    kept = frozenset().union(*(pin.secret_ids for pin in pins if pin.boundary.event_id in in_use))
+    retired_pins = tuple(pin for pin in pins if not pin.secret_ids & kept)
+    retiring_ids = configured_ids & frozenset().union(*(pin.secret_ids for pin in retired_pins))
+    retiring_records = tuple(record for record in records if record.secret_id in retiring_ids)
+    if len(retiring_records) != len(retiring_ids):
+        raise ValueError("The lane's capture credentials are unavailable or changed.")
+    return RetiringCapturePair(
+        retiring_records,
+        tuple(binding for binding in configured if binding.secret_id in retiring_ids),
+        retired_pins,
+    )
 
 
 def plan_capture_key_generation(
@@ -109,9 +119,9 @@ def plan_capture_key_generation(
         raise ValueError("Host verification must name only the approved capture endpoint.")
     serialization.load_ssh_public_key(" ".join(fields[1:]).encode())
     names = {generated_capture_key_name(key, boundary) for key in CAPTURE_KEYS}
-    if any(record.name in names for record in records):
+    if any(record.name in names and record.status == "configured" for record in records):
         raise ValueError("A capture key was already generated for this guest.")
-    retiring = capture_pair_to_retire(boundary, records, bindings, capture_state)
+    retiring = unused_capture_pairs(boundary, records, bindings, capture_state)
     private_key_secret_id, known_hosts_secret_id = (
         expected_secret_id(
             integration=LAUNCHPLANE_WORKER_SECRET_INTEGRATION,
@@ -157,6 +167,7 @@ def plan_capture_key_generation(
         "instance": instance,
         "capture_started": False,
         "retired_capture_keys": generated_capture_keys(store, retiring.records),
+        "retired_credentials": [record.name for record in retiring.records],
         "retired_guest_boundaries": [
             pin.boundary.model_dump(mode="json", include={"host", "guest_kind", "guest_id"})
             for pin in retiring.pins
@@ -216,7 +227,9 @@ def generate_capture_key_bundle(
         secret_versions=tuple(version for plan in plans for version in plan["secret_versions"]),
         secret_bindings=tuple(binding for plan in plans for binding in plan["secret_bindings"]),
         secret_audit_events=tuple(event for plan in plans for event in plan["secret_audit_events"]),
-        absent_secret_ids=tuple(str(plan["secret_id"]) for plan in plans),
+        absent_secret_ids=tuple(
+            str(plan["secret_id"]) for plan in plans if plan["action"] == "created"
+        ),
     )
     enrollment = plan_guest_capture_credential(
         boundary, created.secret_records, created.secret_bindings, context, instance
