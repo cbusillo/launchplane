@@ -497,11 +497,12 @@ proposed policy revision, opaque `credential_binding_id` and
 `capture_started: false`; mismatched or stale
 proposals refuse. Without a proposal ID, the route qualifies active authority.
 
-## Initial capture key generation
+## Capture key generation
 
 When a separately approved guest has no capture credential, the existing
 backup-worker-bindings `/apply` route accepts `generate_capture_key: true`
-instead of binding references. It uses the same scoped `product_config.plan`
+instead of binding references. This includes a lane whose active policy moved
+to a new guest: generation then also retires the lane's current pair. It uses the same scoped `product_config.plan`
 and `product_config.apply` authority, and still refuses terminal read identities.
 Creating live-site credentials remains a Director stop boundary; an authorized
 API caller is not evidence of that decision.
@@ -518,8 +519,18 @@ After review, apply with that digest and an original idempotency key. Launchplan
 generates an ED25519 key in server memory and encrypts its private half directly
 into `launchplane_worker`, `context_instance` custody for the product's recorded
 production lane. The host pin, both generic worker bindings, complete guest pin
-and public-only success receipt commit together. Existing credentials cannot be
-replaced, and an already enrolled guest must reuse its pinned pair. There is no
+and public-only success receipt commit together. Each generated pair is named for
+its guest and pinned to that one guest, storage and snapshot prefix.
+
+A lane's current pair is replaced only when it is pinned solely to guests that
+no active policy of the lane names any more, and the new guest differs in more
+than its endpoint; an endpoint-only move rebinds the existing pair instead.
+The same commit disables the old pair's records and bindings, so its old guest
+pin can no longer resolve a key. The dry run and apply report the old key's
+public fingerprint and the old guests in `retired_capture_keys` and
+`retired_guest_boundaries`: remove that key's forced-command line from those
+guests' hosts through the host-admin path. An already enrolled guest must reuse
+its pinned pair, and an old pair cannot be bound to a new guest. There is no
 private-key input, file, download, application delivery or plaintext readback.
 The key uses cryptography's [OpenSSH serialization](https://cryptography.io/en/stable/hazmat/primitives/asymmetric/serialization/).
 

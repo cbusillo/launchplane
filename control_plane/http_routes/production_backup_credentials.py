@@ -31,6 +31,7 @@ from control_plane.production_backup_credentials import (
     plan_credential_bindings,
 )
 from control_plane.production_backup_key_generation import (
+    RetiringCapturePair,
     generated_capture_keys,
     generate_capture_key_bundle,
     plan_capture_key_generation,
@@ -244,12 +245,13 @@ def register_production_backup_credential_routes(
         profile = store.read_product_profile_record(product)
         records, bindings = credential_metadata(store, context=context, instance=instance)
         replacements: tuple[SecretBinding, ...]
+        retiring = RetiringCapturePair()
         boundary = None
         try:
             capture_state = store.guest_capture_enrollment_state(context, instance)
             creation = None
             if body.generate_capture_key:
-                plan, boundary = plan_capture_key_generation(
+                plan, boundary, retiring = plan_capture_key_generation(
                     store, profile, context, instance, records, bindings, body, capture_state
                 )
                 replacements, enrollment = (), None
@@ -311,6 +313,7 @@ def register_production_backup_credential_routes(
                 boundary=boundary,
                 known_hosts=body.known_hosts,
                 actor=scope,
+                retiring=retiring,
             )
             response.result = {**plan, **public_metadata, "applied": True}
         try:
