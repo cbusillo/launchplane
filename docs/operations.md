@@ -4264,9 +4264,10 @@ record id, stores a bounded workflow artifact, and returns the id of a separate
 durable verification record. Verification recomputes the
 expected paths from DB-backed runtime records, checks manifest identities,
 paths, sizes, and SHA-256 values, runs `pg_restore --list` plus a full archive
-render to `/dev/null`, validates safe tar members under the expected database
-directory, and confirms enough free space on the Odoo data volume to stage the
-uncompressed filestore. Each provider result is bound to a fresh request nonce,
+render to `/dev/null`, checks every kept attachment pin (or, for older
+captures, every safe tar member) under the expected database directory against
+the bound inventory, and confirms enough free space on the Odoo data volume to
+stage the filestore. Each provider result is bound to a fresh request nonce,
 the exact backup record id, and database name before Launchplane accepts it. The
 route returns hashes, counts, sizes, per-check statuses, and a bounded failure
 code only. If an unexpected verifier exception occurs, the active bounded check

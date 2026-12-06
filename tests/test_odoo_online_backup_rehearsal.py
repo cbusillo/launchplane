@@ -305,7 +305,7 @@ env['ir.attachment']._gc_file_store()
                 filestore_path="/volumes/data/filestore",
                 backup_dir=backup,
                 database_dump_path=backup + "/fixture.dump",
-                filestore_archive_path=backup + "/fixture-filestore.tar.gz",
+                filestore_archive_path=backup + "/fixture-filestore",
                 manifest_path=backup + "/manifest.json",
                 capture_evidence={k: str(v) for k, v in evidence.items() if k != "backup_nonce"},
             )
@@ -335,9 +335,9 @@ env['ir.attachment']._gc_file_store()
                 self.project + "-script-runner",
                 "bash",
                 "-c",
-                "mkdir /volumes/data/restored && tar -xzf "
+                "mkdir /volumes/data/restored && cp -R "
                 + backup
-                + "/fixture-filestore.tar.gz -C /volumes/data/restored",
+                + "/fixture-filestore/fixture /volumes/data/restored/",
             )
             restored = json.loads(
                 self.docker(
@@ -418,10 +418,12 @@ chmod +x /tmp/online-bin/pg_dump
 """,
             )
             self.assertIn("23", self.assert_capture_fails("failed-dump"))
-            archive = (
-                self.data / "backups" / "fixture" / "concurrent-cut" / "fixture-filestore.tar.gz"
-            )
-            archive.write_bytes(b"incomplete snapshot archive")
+            pinned = (
+                self.data / "backups" / "fixture" / "concurrent-cut" / "fixture-filestore"
+            ).joinpath("fixture", old["fname"])
+            size = pinned.stat().st_size
+            pinned.unlink()
+            pinned.write_bytes(b"x" * size)
             failed_verification = subprocess.run(
                 ["bash", "-s"],
                 input=verification,

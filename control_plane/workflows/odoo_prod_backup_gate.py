@@ -16,6 +16,8 @@ from control_plane.durable_operation_authorization import DurableOperationAuthor
 from control_plane import runtime_platform_credentials
 from control_plane.contracts.backup_gate_record import BackupGateRecord
 from control_plane.contracts.odoo_online_backup import (
+    odoo_backup_paths_for_record,
+    odoo_filestore_artifact_path,
     OdooProdBackupCaptureEvidence,
     normalized_odoo_backup_root,
 )
@@ -312,7 +314,7 @@ def odoo_backup_paths_from_runtime(
         "backup_root": backup_root,
         "backup_dir": backup_dir,
         "database_dump_path": f"{backup_dir}/{database_name}.dump",
-        "filestore_archive_path": f"{backup_dir}/{database_name}-filestore.tar.gz",
+        "filestore_archive_path": odoo_filestore_artifact_path(backup_dir, database_name),
         "manifest_path": f"{backup_dir}/manifest.json",
     }
 
@@ -388,7 +390,8 @@ def _require_exact_passing_backup_record(
         "filestore_archive_path",
         "manifest_path",
     )
-    if any(record.evidence.get(key) != expected_paths[key] for key in required_evidence_keys):
+    record_paths = odoo_backup_paths_for_record(expected_paths, record.evidence)
+    if any(record.evidence.get(key) != record_paths[key] for key in required_evidence_keys):
         raise click.ClickException(
             "Odoo prod backup verification requires backup-gate evidence to match current DB-backed path authority."
         )
@@ -574,6 +577,7 @@ def execute_odoo_prod_backup_gate(
             error_message=str(error),
         )
     captured_evidence = {key: str(value) for key, value in capture_evidence.model_dump().items()}
+    evidence = odoo_backup_paths_for_record(evidence, captured_evidence)
     _write_backup_gate_record(
         record_store=typed_record_store,
         request=request,
@@ -624,6 +628,7 @@ def execute_odoo_prod_backup_verification(
         request=request,
         expected_paths=expected_paths,
     )
+    expected_paths = odoo_backup_paths_for_record(expected_paths, backup_record.evidence)
     verification_nonce = python_secrets.token_hex(32)
     denial_error: DurableOperationAuthorizationDeniedError | None = None
     try:

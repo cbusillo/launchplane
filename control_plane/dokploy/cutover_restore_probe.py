@@ -59,6 +59,10 @@ def pipe(source_command,destination):
         if source.poll() is None:
             source.kill()
             source.wait(timeout=cleanup_seconds)
+# A pinned filestore directory is named by the inventory beside it; an archive by its bytes.
+pinned=not spec['filestore'].endswith('.tar.gz')
+filestore_identity=spec['filestore'].rsplit('/',1)[0]+'/attachments.json' if pinned else spec['filestore']
+filestore_stream=['exec',spec['runner'],'/venv/bin/python','-c',"import sys,tarfile;t=tarfile.open(fileobj=sys.stdout.buffer,mode='w|');t.add(sys.argv[1]+'/'+sys.argv[2],arcname=sys.argv[2]);t.close()",spec['filestore'],spec['database']] if pinned else ['exec',spec['runner'],'cat',spec['filestore']]
 previous=restore_outcome()
 if previous is not None:
     print(json.dumps(previous));sys.exit(0)
@@ -81,9 +85,9 @@ try:
     if run(['exec',spec['runner'],'sha256sum',spec['dump']]).decode().split()[0]!=spec['database_dump_sha256']: raise ValueError('restore input differs from verified capture')
     pipe(['exec',spec['runner'],'cat',spec['dump']],['exec','-i',container,'pg_restore','--exit-on-error','--no-owner','--no-acl','-U','postgres','-d','postgres'])
     if run(['exec',spec['runner'],'sha256sum',spec['dump']]).decode().split()[0]!=spec['database_dump_sha256']: raise ValueError('restore input changed during verification')
-    if run(['exec',spec['runner'],'sha256sum',spec['filestore']]).decode().split()[0]!=spec['filestore_sha256']: raise ValueError('filestore differs from verified capture')
+    if run(['exec',spec['runner'],'sha256sum',filestore_identity]).decode().split()[0]!=spec['filestore_sha256']: raise ValueError('filestore differs from verified capture')
     run(['exec',container,'mkdir','/var/lib/postgresql/data/restore-filestore'])
-    pipe(['exec',spec['runner'],'cat',spec['filestore']],['exec','-i',container,'tar','--no-same-owner','--no-same-permissions','-xzf','-','-C','/var/lib/postgresql/data/restore-filestore'])
+    pipe(filestore_stream,['exec','-i',container,'tar','--no-same-owner','--no-same-permissions','-xf' if pinned else '-xzf','-','-C','/var/lib/postgresql/data/restore-filestore'])
     attachments=run(['exec',container,'psql','-U','postgres','-d','postgres','-At','-F','|','-c',"SELECT store_fname,checksum FROM ir_attachment WHERE store_fname IS NOT NULL"]).decode().splitlines()
     checks=[]
     for attachment in attachments:
@@ -92,7 +96,7 @@ try:
         if not re.fullmatch(r'[0-9a-f]{2}/[0-9a-f]{40}',path) or not re.fullmatch(r'[0-9a-f]{40}',checksum): raise ValueError('restored attachment has no verifiable filestore binding')
         checks.append(checksum+'  /var/lib/postgresql/data/restore-filestore/'+spec['database']+'/'+path+'\n')
     if checks: run(['exec','-i',container,'sha1sum','--check','--status'],input=''.join(checks).encode())
-    if run(['exec',spec['runner'],'sha256sum',spec['filestore']]).decode().split()[0]!=spec['filestore_sha256']: raise ValueError('filestore input changed during verification')
+    if run(['exec',spec['runner'],'sha256sum',filestore_identity]).decode().split()[0]!=spec['filestore_sha256']: raise ValueError('filestore input changed during verification')
     observed=run(['exec',container,'psql','-U','postgres','-d','postgres','-Atc',"SELECT value FROM ir_config_parameter WHERE key='database.uuid'"]).decode().strip()
     if observed!=spec['database_uuid']: raise ValueError('restored database identity differs')
     result={'restored_database_uuid':observed,'database_dump_sha256':spec['database_dump_sha256'],'filestore_archive_sha256':spec['filestore_sha256']}

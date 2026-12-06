@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import signal
 import sys
@@ -21,7 +22,10 @@ from pydantic import ValidationError
 
 from control_plane.contracts.odoo_online_backup import OdooProdBackupCaptureEvidence
 from control_plane.dokploy.online_backup import ONLINE_ODOO_BACKUP_PROGRAM
-from control_plane.dokploy.post_deploy import _build_dokploy_odoo_backup_verification_script
+from control_plane.dokploy.post_deploy import (
+    _build_dokploy_odoo_backup_restore_filestore_stage_script,
+    _build_dokploy_odoo_backup_verification_script,
+)
 
 
 class OnlineBackupTests(unittest.TestCase):
@@ -159,7 +163,77 @@ fixture.capture(dump)
         OdooProdBackupCaptureEvidence.model_validate(payload)
         return cast(dict[str, object], payload)
 
-    def verify(self, expected: dict[str, str] | None = None) -> dict[str, object]:
+    @property
+    def pins(self) -> Path:
+        return self.destination / "example-filestore"
+
+    def make_legacy_archive_backup(self) -> Path:
+        """Rewrite a fresh capture as the schema-2 archive backup taken before pins were kept."""
+        archive_path = self.destination / "example-filestore.tar.gz"
+        with tarfile.open(archive_path, "w:gz") as archive:
+            archive.add(self.pins / "example", arcname="example")
+        shutil.rmtree(self.pins)
+        inventory_path = self.destination / "attachments.json"
+        references = json.loads(inventory_path.read_text())
+        for reference in references.values():
+            del reference["sha256"]
+        inventory_path.write_text(json.dumps(references, sort_keys=True))
+        manifest_path = self.destination / "manifest.json"
+        manifest = json.loads(manifest_path.read_text())
+        manifest.update(
+            schema_version=2,
+            filestore_archive_path=str(archive_path),
+            filestore_archive_sha256=hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+            filestore_archive_size=archive_path.stat().st_size,
+            attachment_inventory_sha256=hashlib.sha256(inventory_path.read_bytes()).hexdigest(),
+        )
+        manifest_path.write_text(json.dumps(manifest))
+        return archive_path
+
+    def stage(self, artifact: Path, verified: dict[str, object]) -> Path:
+        digest = cast(str, verified["filestore_archive_sha256"])
+        members = cast(int, verified["filestore_member_count"])
+        unpacked = cast(int, verified["filestore_unpacked_size"])
+        live = self.root / "live" / "example"
+        live.mkdir(parents=True, exist_ok=True)
+        staging = live.parent / ".restore"
+        script = _build_dokploy_odoo_backup_restore_filestore_stage_script(
+            compose_app_name="example",
+            operation_id="restore-1",
+            database_name="example",
+            filestore_path=str(live.parent),
+            filestore_archive_path=str(artifact),
+            filestore_archive_sha256=digest,
+            filestore_member_count=members,
+            filestore_unpacked_size=unpacked,
+            filestore_staging_path=str(staging),
+            filestore_quarantine_path=str(live.parent / "quarantine"),
+            data_volume="data",
+            log_volume="logs",
+        )
+        program = script.split("python3 - <<'PY'\n", 1)[1].split("\nPY", 1)[0]
+        environment = {
+            "DATABASE_NAME": "example",
+            "FILESTORE_PATH": str(live.parent),
+            "FILESTORE_ARCHIVE_PATH": str(artifact),
+            "EXPECTED_FILESTORE_ARCHIVE_SHA256": digest,
+            "EXPECTED_FILESTORE_MEMBER_COUNT": str(members),
+            "EXPECTED_FILESTORE_UNPACKED_SIZE": str(unpacked),
+            "FILESTORE_STAGING_PATH": str(staging),
+            "FILESTORE_QUARANTINE_PATH": str(live.parent / "quarantine"),
+        }
+        with patch.dict(os.environ, environment):
+            try:
+                exec(program, {})
+            except SystemExit as ended:
+                if ended.code:
+                    raise
+        return staging
+
+    def verify(
+        self, expected: dict[str, str] | None = None, artifact: Path | None = None
+    ) -> dict[str, object]:
+        artifact = artifact or self.pins
         script = _build_dokploy_odoo_backup_verification_script(
             compose_app_name="example",
             verification_nonce="e" * 64,
@@ -168,7 +242,7 @@ fixture.capture(dump)
             filestore_path=str(self.filestore.parent),
             backup_dir=str(self.destination),
             database_dump_path=str(self.destination / "example.dump"),
-            filestore_archive_path=str(self.destination / "example-filestore.tar.gz"),
+            filestore_archive_path=str(artifact),
             manifest_path=str(self.destination / "manifest.json"),
         )
         program = script.split("python3 - <<'PY'\n", 1)[1].split("\nPY", 1)[0]
@@ -183,7 +257,7 @@ fixture.capture(dump)
                     "FILESTORE_ROOT": str(self.filestore.parent),
                     "BACKUP_DIR": str(self.destination),
                     "DATABASE_DUMP_PATH": str(self.destination / "example.dump"),
-                    "FILESTORE_ARCHIVE_PATH": str(self.destination / "example-filestore.tar.gz"),
+                    "FILESTORE_ARCHIVE_PATH": str(artifact),
                     "MANIFEST_PATH": str(self.destination / "manifest.json"),
                     "RESULT_MARKER": "VERIFY",
                     "CAPTURE_EVIDENCE": json.dumps(expected or {}),
@@ -206,13 +280,82 @@ fixture.capture(dump)
         self.fence.commit.side_effect = self.source.unlink
         evidence = self.capture()
         self.assertFalse(self.source.exists())
-        with tarfile.open(self.destination / "example-filestore.tar.gz") as archive:
-            handle = archive.extractfile("example/" + self.fname)
-            assert handle is not None
-            self.assertEqual(handle.read(), self.content)
+        self.assertEqual((self.pins / "example" / self.fname).read_bytes(), self.content)
         self.assertEqual(evidence["attachment_file_count"], 1)
         self.assertFalse(list(self.destination.glob(".filestore-snapshot-*")))
         self.assertEqual(self.verify()["verification_status"], "pass")
+
+    def test_backup_keeps_the_live_attachment_inode_instead_of_copying_its_bytes(self) -> None:
+        evidence = self.capture()
+        pinned = self.pins / "example" / self.fname
+        self.assertTrue(os.path.samefile(pinned, self.source))
+        self.assertEqual(
+            sorted(path.name for path in self.destination.iterdir()),
+            [
+                "attachments.json",
+                "example-filestore",
+                "example.dump",
+                "manifest.json",
+            ],
+        )
+        self.assertEqual(
+            evidence["filestore_archive_sha256"], evidence["attachment_inventory_sha256"]
+        )
+        verified = self.verify({"schema_version": "3"})
+        self.assertEqual(evidence["schema_version"], 3)
+        self.assertEqual(verified["verification_status"], "pass")
+        self.assertEqual(verified["filestore_unpacked_size"], len(self.content))
+
+    def test_restore_stages_a_separate_verified_copy_from_the_pins(self) -> None:
+        self.capture()
+        staging = self.stage(self.pins, self.verify())
+        restored = staging / "example" / self.fname
+        self.assertEqual(restored.read_bytes(), self.content)
+        self.assertFalse(os.path.samefile(restored, self.source))
+
+    def test_restore_refuses_a_pin_that_changed_after_verification(self) -> None:
+        self.capture()
+        verified = self.verify()
+        pinned = self.pins / "example" / self.fname
+        pinned.unlink()
+        pinned.write_bytes(b"x" * len(self.content))
+        with self.assertRaises(ValueError):
+            self.stage(self.pins, verified)
+        self.assertFalse((self.root / "live" / ".restore").exists())
+
+    def test_backup_taken_before_pins_were_kept_still_verifies_and_restores(self) -> None:
+        self.capture()
+        archive_path = self.make_legacy_archive_backup()
+        verified = self.verify({"schema_version": "2"}, artifact=archive_path)
+        self.assertEqual(verified["verification_status"], "pass")
+        staging = self.stage(archive_path, verified)
+        self.assertEqual((staging / "example" / self.fname).read_bytes(), self.content)
+
+    def test_missing_corrupt_or_unreferenced_pin_fails_verification(self) -> None:
+        self.capture()
+        pinned = self.pins / "example" / self.fname
+        for change in ("missing", "corrupt", "unreferenced"):
+            with self.subTest(change):
+                self.capture_fresh()
+                if change == "unreferenced":
+                    pinned.with_name("f" * 40).write_bytes(b"stray")
+                else:
+                    pinned.unlink()
+                if change == "corrupt":
+                    pinned.write_bytes(b"x" * len(self.content))
+                result = self.verify()
+                self.assertEqual(result["verification_status"], "fail")
+                self.assertEqual(result["tar_status"], "fail")
+
+    def capture_fresh(self) -> None:
+        shutil.rmtree(self.destination)
+        self.destination.mkdir()
+        if not self.source.exists():
+            self.source.write_bytes(self.content)
+        self.psycopg.connect.side_effect = [self.fence, self.snapshot]
+        self.fence.commit.reset_mock()
+        self.output = io.StringIO()
+        self.capture()
 
     def test_failed_dump_never_publishes_success(self) -> None:
         def fail(command: list[str], **_kwargs: object) -> None:
@@ -270,16 +413,17 @@ fixture.capture(dump)
         self.fence.commit.assert_not_called()
         self.assertFalse((self.destination / "manifest.json").exists())
 
-    def test_incomplete_archive_never_publishes_success(self) -> None:
-        with patch("tarfile.open", side_effect=OSError("disk full")):
+    def test_unpublished_pins_never_publish_success(self) -> None:
+        with patch("pathlib.Path.rename", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.capture()
         self.assertFalse((self.destination / "manifest.json").exists())
         self.assertEqual(self.output.getvalue(), "")
+        self.assertFalse(list(self.destination.glob(".filestore-snapshot-*")))
 
-    def test_matching_artifact_hash_does_not_hide_missing_referenced_file(self) -> None:
+    def test_matching_legacy_archive_hash_does_not_hide_missing_referenced_file(self) -> None:
         self.capture()
-        archive_path = self.destination / "example-filestore.tar.gz"
+        archive_path = self.make_legacy_archive_backup()
         with tarfile.open(archive_path, "w:gz") as archive:
             archive.add(self.filestore, arcname="example", recursive=False)
         manifest_path = self.destination / "manifest.json"
@@ -287,7 +431,7 @@ fixture.capture(dump)
         manifest["filestore_archive_sha256"] = hashlib.sha256(archive_path.read_bytes()).hexdigest()
         manifest["filestore_archive_size"] = archive_path.stat().st_size
         manifest_path.write_text(json.dumps(manifest))
-        result = self.verify()
+        result = self.verify(artifact=archive_path)
         self.assertEqual(result["verification_status"], "fail")
         self.assertEqual(result["tar_status"], "fail")
 

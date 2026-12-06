@@ -21,11 +21,25 @@ is the snapshot cut, not the later time at which compression finishes.
    and garbage collection resume while `pg_dump --snapshot` uses the still-live
    exported snapshot. An attachment deleted after the cut remains in the pinned
    directory; a later attachment is absent from both recovery artifacts.
-4. Size/SHA-1 checks compare every pinned file with its database reference.
-   The archive copies the pinned bytes, excludes the live GC checklist and
-   unreferenced files, and is read back against that inventory. The dump is
-   checked with `pg_restore`. Only then are hashes, the inventory and the
-   manifest published. Pins are removed on success or ordinary failure.
+4. Size/SHA-1 checks compare every pinned file with its database reference,
+   and the same read records each file's SHA-256 in the inventory. The dump is
+   checked with `pg_restore`. Only then are the pins renamed into place as
+   `<database>-filestore/<database>/`, and the dump hash, the inventory and the
+   manifest published. The pins exclude the live GC checklist and unreferenced
+   files. They are removed on ordinary failure and kept on success.
+
+The kept pins are the filestore artifact (schema 3). They share the live
+files' inodes, so a backup costs about its dump, not another filestore. Odoo
+writes each filestore file once and replaces, never rewrites, it, so a pin keeps
+the snapshot's bytes after the live file is deleted or collected. The
+attachment inventory names the artifact: its SHA-256 is the recorded filestore
+digest, and every pin is checked against the inventory's size, SHA-1 and
+SHA-256 at verification and again while restore copies it. Because a pin and
+its live file are the same bytes on disk, media damage to one is damage to
+both; the hash checks refuse to restore it, and the independent PBS copy
+below is what survives it. Captures from before schema 3 kept a
+`<database>-filestore.tar.gz` archive; verification and restore still read
+them.
 
 This uses the standard Odoo local filestore contract: files are named by SHA-1,
 written before the attachment transaction commits, and removed by GC under its
@@ -48,9 +62,10 @@ ordinary evidence-backed cleanup; they never publish success by themselves.
 ## Verification and restore boundary
 
 Verification binds the manifest to the persisted capture evidence, preventing
-schema downgrade or substitution. It retains the existing hash, dump, safe-tar
-and staging-space checks and additionally verifies every archived attachment
-against the bound inventory. Existing retained-volume imports and historical
+schema downgrade or substitution. It retains the existing hash, dump and staging-space checks and
+verifies every pinned (or, for older captures, archived) attachment against
+the bound inventory, refusing missing, changed, unreferenced or symlinked files.
+Restore stages a separate copy of the pins, never links into them. Existing retained-volume imports and historical
 manifests keep their original verification path; they are not relabeled as an
 online snapshot. Restore must use the matching image/database/filestore tuple;
 this capture neither permits live restore nor proves an image-only rollback.
@@ -62,9 +77,10 @@ verification, change destinations/encryption, or authorize production writes.
 
 ## Isolated proof
 
-`tests.test_odoo_online_backup` exercises retained-file GC, missing/corrupt
-files, cross-filesystem pin refusal, failed dump/archive, incomplete archives
-even with matching hashes, and capture-bound manifest downgrade rejection.
+`tests.test_odoo_online_backup` exercises retained-file GC, pins sharing the
+live inode, missing/corrupt/unreferenced pins, restore staging from pins and
+from an older archive, cross-filesystem pin refusal, failed dump or pin
+publication, and capture-bound manifest downgrade rejection.
 
 For a local Odoo image containing `/odoo/odoo-bin`, `psycopg2` and PostgreSQL
 tools, with a locally available `postgres:17` image:
@@ -76,10 +92,10 @@ LAUNCHPLANE_TEST_ODOO_BACKUP_IMAGE=<local-odoo-image> uv run --extra dev python 
 The opt-in rehearsal creates its own internal Docker network, empty PostgreSQL
 database and worktree-local data directory. It probes an actual Odoo login page,
 creates/deletes attachments and runs Odoo GC after the cut while the real dump
-waits, then restores to a separate database/directory and verifies every
-referenced attachment. Missing samples and HTTP/transport errors fail the proof.
+waits, then restores to a separate database/directory from the kept pins and
+verifies every referenced attachment. Missing samples and HTTP/transport errors fail the proof.
 The same fixture exercises a missing committed file, termination of the real
-snapshot keeper, a failed dump and a corrupt archive, with web probes continuing.
+snapshot keeper, a failed dump and a changed pin, with web probes continuing.
 It uses no provider API, live lane, existing data, outbound network or real key,
 pulls no images and removes only its generated fixture containers/network/data.
 

@@ -97,7 +97,7 @@ def _passing_verification_evidence() -> dict[str, object]:
         "tar_status": "pass",
         "staging_space_status": "pass",
         "database_dump_sha256": "a" * 64,
-        "filestore_archive_sha256": "b" * 64,
+        "filestore_archive_sha256": "e" * 64,
         "database_dump_size": 4096,
         "filestore_archive_size": 8192,
         "pg_restore_entry_count": 42,
@@ -111,12 +111,12 @@ def _passing_verification_evidence() -> dict[str, object]:
 
 def _passing_backup_capture_evidence() -> dict[str, object]:
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "backup_nonce": "c" * 64,
         "backup_record_id": "backup-gate-cm-prod-1",
         "database_name": "cm",
         "database_dump_sha256": "a" * 64,
-        "filestore_archive_sha256": "b" * 64,
+        "filestore_archive_sha256": "e" * 64,
         "database_dump_size": 4096,
         "filestore_archive_size": 8192,
         "consistency_protocol": "postgres-exported-snapshot-odoo-hardlinks-v1",
@@ -249,7 +249,7 @@ class OdooProdBackupGateWorkflowTests(unittest.TestCase):
         self.assertEqual(final_record.source, "launchplane-odoo-prod-backup-gate")
         self.assertEqual(
             final_record.evidence["filestore_archive_path"],
-            "/volumes/data/backups/launchplane/cm/backup-gate-cm-prod-1/cm-filestore.tar.gz",
+            "/volumes/data/backups/launchplane/cm/backup-gate-cm-prod-1/cm-filestore",
         )
         self.assertEqual(final_record.evidence["backup_nonce"], "c" * 64)
         self.assertEqual(final_record.evidence["database_dump_sha256"], "a" * 64)

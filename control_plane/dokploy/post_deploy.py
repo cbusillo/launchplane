@@ -49,7 +49,10 @@ from control_plane.contracts.odoo_runtime_environment import (
     merge_required_odoo_addons_path,
 )
 from control_plane.dokploy import api
-from control_plane.dokploy.online_backup import ONLINE_ODOO_BACKUP_PROGRAM
+from control_plane.dokploy.online_backup import (
+    ONLINE_ODOO_BACKUP_PROGRAM,
+    PINNED_FILESTORE_PROGRAM,
+)
 from control_plane.dokploy.source import (
     DEFAULT_DOKPLOY_DEPLOY_TIMEOUT_SECONDS,
     DokployTargetDefinition,
@@ -3692,6 +3695,7 @@ def require_regular_file(path, failure_code, check):
     if invalid_file:
         fail(failure_code, check)
 
+{PINNED_FILESTORE_PROGRAM}
 
 verification_nonce = os.environ["VERIFICATION_NONCE"]
 backup_record_id = os.environ["BACKUP_RECORD_ID"]
@@ -3750,13 +3754,14 @@ try:
     if not isinstance(manifest, dict):
         fail("manifest_identity_mismatch", "manifest_status")
     manifest_schema_version = manifest.get("schema_version")
-    if manifest_schema_version not in (None, 1, 2):
+    if manifest_schema_version not in (None, 1, 2, 3):
         fail("manifest_identity_mismatch", "manifest_status")
+    pinned = manifest_schema_version == 3
     expected_capture = json.loads(os.environ.get("CAPTURE_EVIDENCE", "{{}}"))
     if any(str(manifest.get(key)) != value for key, value in expected_capture.items()):
         fail("manifest_identity_mismatch", "manifest_status")
     references = None
-    if manifest_schema_version == 2:
+    if manifest_schema_version in (2, 3):
         if (
             manifest.get("consistency_protocol") != "postgres-exported-snapshot-odoo-hardlinks-v1"
             or not re.fullmatch(r"sha256:[0-9a-f]{{64}}", str(manifest.get("image_id")))
@@ -3770,6 +3775,8 @@ try:
             fail("artifact_hash_mismatch", "sha256_status")
         references = json.loads(inventory_path.read_text(encoding="utf-8"))
         if not isinstance(references, dict) or len(references) != manifest.get("attachment_file_count"):
+            fail("manifest_identity_mismatch", "manifest_status")
+        if pinned and manifest.get("filestore_archive_sha256") != manifest.get("attachment_inventory_sha256"):
             fail("manifest_identity_mismatch", "manifest_status")
     expected_identity = {{
         "backup_record_id": backup_record_id,
@@ -3787,18 +3794,22 @@ try:
     manifest_path_value = manifest.get("manifest_path")
     if manifest_path_value is not None and manifest_path_value != str(manifest_path):
         fail("manifest_path_mismatch", "manifest_status")
-    if manifest_schema_version in (1, 2) and manifest_path_value != str(manifest_path):
+    if manifest_schema_version in (1, 2, 3) and manifest_path_value != str(manifest_path):
         fail("manifest_path_mismatch", "manifest_status")
 
     unexpected_failure_code = "artifact_path_verification_error"
+    # A pinned filestore is named by its inventory; its files are checked below.
+    filestore_identity_path = inventory_path if pinned else filestore_archive_path
     require_regular_file(database_dump_path, "artifact_missing", "manifest_status")
-    require_regular_file(filestore_archive_path, "artifact_missing", "manifest_status")
+    require_regular_file(filestore_identity_path, "artifact_missing", "manifest_status")
+    if pinned and (filestore_archive_path.is_symlink() or not filestore_archive_path.is_dir()):
+        fail("artifact_missing", "manifest_status")
     unexpected_failure_code = "artifact_metadata_verification_error"
     result["database_dump_size"] = path_size(
         database_dump_path, "artifact_missing", "manifest_status"
     )
     result["filestore_archive_size"] = path_size(
-        filestore_archive_path, "artifact_missing", "manifest_status"
+        filestore_identity_path, "artifact_missing", "manifest_status"
     )
     if (
         manifest_size(manifest.get("database_dump_size"))
@@ -3812,14 +3823,14 @@ try:
     active_check = "sha256_status"
     unexpected_failure_code = "verification_error"
     result["database_dump_sha256"] = file_sha256(database_dump_path)
-    result["filestore_archive_sha256"] = file_sha256(filestore_archive_path)
+    result["filestore_archive_sha256"] = file_sha256(filestore_identity_path)
     manifest_database_dump_sha256 = manifest.get("database_dump_sha256")
     manifest_filestore_archive_sha256 = manifest.get("filestore_archive_sha256")
     manifest_hashes_present = (
         manifest_database_dump_sha256 is not None
         or manifest_filestore_archive_sha256 is not None
     )
-    if manifest_schema_version in (1, 2) or manifest_hashes_present:
+    if manifest_schema_version in (1, 2, 3) or manifest_hashes_present:
         if (
             manifest_database_dump_sha256 != result["database_dump_sha256"]
             or manifest_filestore_archive_sha256
@@ -3866,42 +3877,50 @@ try:
     seen_attachment_files = set()
     top_level_directory_seen = False
     try:
-        with tarfile.open(filestore_archive_path, mode="r:gz") as archive:
-            for member in archive:
-                member_path = PurePosixPath(member.name)
-                if (
-                    member_path.is_absolute()
-                    or not member_path.parts
-                    or any(part in {{"", ".", ".."}} for part in member_path.parts)
-                    or member_path.parts[0] != database_name
-                    or (not member.isfile() and not member.isdir())
-                ):
-                    fail("filestore_members_unsafe", "tar_status")
-                normalized_member = member_path.as_posix()
-                if normalized_member in seen_members:
-                    fail("filestore_members_unsafe", "tar_status")
-                seen_members.add(normalized_member)
-                result["filestore_member_count"] += 1
-                if member.isfile():
-                    result["filestore_unpacked_size"] += member.size
-                    if references is not None:
-                        fname = "/".join(member_path.parts[1:])
-                        reference = references.get(fname)
-                        if not isinstance(reference, dict) or member.size != reference.get("file_size"):
-                            fail("filestore_archive_invalid", "tar_status")
-                        checksum = reference.get("checksum")
-                        if not isinstance(checksum, str) or fname != checksum[:2] + "/" + checksum:
-                            fail("filestore_archive_invalid", "tar_status")
-                        digest = hashlib.sha1()
-                        with archive.extractfile(member) as handle:
-                            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                                digest.update(chunk)
-                        if digest.hexdigest() != checksum:
-                            fail("filestore_archive_invalid", "tar_status")
-                        seen_attachment_files.add(fname)
-                if member.isdir() and normalized_member.rstrip("/") == database_name:
-                    top_level_directory_seen = True
-    except (OSError, tarfile.TarError):
+        if pinned:
+            (
+                result["filestore_member_count"],
+                result["filestore_unpacked_size"],
+            ) = read_pinned_filestore(filestore_archive_path, database_name, references)
+            top_level_directory_seen = True
+            seen_attachment_files = set(references)
+        else:
+            with tarfile.open(filestore_archive_path, mode="r:gz") as archive:
+                for member in archive:
+                    member_path = PurePosixPath(member.name)
+                    if (
+                        member_path.is_absolute()
+                        or not member_path.parts
+                        or any(part in {{"", ".", ".."}} for part in member_path.parts)
+                        or member_path.parts[0] != database_name
+                        or (not member.isfile() and not member.isdir())
+                    ):
+                        fail("filestore_members_unsafe", "tar_status")
+                    normalized_member = member_path.as_posix()
+                    if normalized_member in seen_members:
+                        fail("filestore_members_unsafe", "tar_status")
+                    seen_members.add(normalized_member)
+                    result["filestore_member_count"] += 1
+                    if member.isfile():
+                        result["filestore_unpacked_size"] += member.size
+                        if references is not None:
+                            fname = "/".join(member_path.parts[1:])
+                            reference = references.get(fname)
+                            if not isinstance(reference, dict) or member.size != reference.get("file_size"):
+                                fail("filestore_archive_invalid", "tar_status")
+                            checksum = reference.get("checksum")
+                            if not isinstance(checksum, str) or fname != checksum[:2] + "/" + checksum:
+                                fail("filestore_archive_invalid", "tar_status")
+                            digest = hashlib.sha1()
+                            with archive.extractfile(member) as handle:
+                                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                                    digest.update(chunk)
+                            if digest.hexdigest() != checksum:
+                                fail("filestore_archive_invalid", "tar_status")
+                            seen_attachment_files.add(fname)
+                    if member.isdir() and normalized_member.rstrip("/") == database_name:
+                        top_level_directory_seen = True
+    except (OSError, ValueError, tarfile.TarError):
         fail("filestore_archive_invalid", "tar_status")
     if result["filestore_member_count"] < 1:
         fail("filestore_archive_invalid", "tar_status")
@@ -5122,11 +5141,14 @@ docker exec -u root -i \
     "${script_runner_container_id}" \
     python3 - <<'PY'
 import hashlib
+import json
 import os
 import shutil
 import tarfile
 from pathlib import Path, PurePosixPath
-
+"""
+        + PINNED_FILESTORE_PROGRAM
+        + r"""
 database_name = os.environ["DATABASE_NAME"]
 filestore_root = Path(os.environ["FILESTORE_PATH"])
 archive_path = Path(os.environ["FILESTORE_ARCHIVE_PATH"])
@@ -5142,11 +5164,14 @@ if staging_path.parent != current_path.parent or quarantine_path.parent != curre
     raise SystemExit("Filestore staging and quarantine paths must be siblings of the live filestore.")
 if staging_path.exists() or quarantine_path.exists():
     raise SystemExit("Filestore staging or quarantine path already exists.")
-if archive_path.is_symlink() or not archive_path.is_file():
+# A pinned filestore directory is named by the inventory beside it.
+pinned = archive_path.is_dir() and not archive_path.is_symlink()
+identity_path = archive_path.parent / "attachments.json" if pinned else archive_path
+if identity_path.is_symlink() or not identity_path.is_file():
     raise SystemExit("Filestore archive is unavailable.")
 
 digest = hashlib.sha256()
-with archive_path.open("rb") as handle:
+with identity_path.open("rb") as handle:
     for chunk in iter(lambda: handle.read(1024 * 1024), b""):
         digest.update(chunk)
 if digest.hexdigest() != os.environ["EXPECTED_FILESTORE_ARCHIVE_SHA256"]:
@@ -5155,6 +5180,18 @@ if shutil.disk_usage(current_path.parent).free < expected_unpacked_size:
     raise SystemExit("Insufficient data-volume space for filestore staging.")
 
 owner = current_path.stat()
+if pinned:
+    references = json.loads(identity_path.read_text(encoding="utf-8"))
+    try:
+        staging_path.mkdir(mode=0o700)
+        shape = read_pinned_filestore(archive_path, database_name, references, staging_path, owner)
+        if shape != (expected_member_count, expected_unpacked_size):
+            raise SystemExit("Filestore archive shape changed after reviewed restore plan.")
+        os.chown(staging_path, owner.st_uid, owner.st_gid)
+    except BaseException:
+        shutil.rmtree(staging_path, ignore_errors=True)
+        raise
+    raise SystemExit(0)
 member_count = 0
 unpacked_size = 0
 seen = set()

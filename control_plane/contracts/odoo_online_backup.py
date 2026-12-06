@@ -1,5 +1,6 @@
 """Bounded evidence for a coherent online Odoo recovery tuple."""
 
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Literal
@@ -22,10 +23,33 @@ def normalized_odoo_backup_root(value: str) -> str:
     return str(path)
 
 
+def odoo_filestore_artifact_path(
+    backup_dir: str, database_name: str, schema_version: object = 3
+) -> str:
+    """Schema 3 keeps the verified hard-linked pins; earlier captures archived their bytes."""
+    suffix = "" if schema_version in (3, "3") else ".tar.gz"
+    return f"{backup_dir}/{database_name}-filestore{suffix}"
+
+
+def odoo_backup_paths_for_record(
+    paths: dict[str, str], evidence: Mapping[str, object]
+) -> dict[str, str]:
+    """Bind a recorded backup to the filestore artifact its own capture schema wrote."""
+    if not paths.get("backup_dir"):
+        return paths
+    return {
+        **paths,
+        "filestore_archive_path": odoo_filestore_artifact_path(
+            paths["backup_dir"], paths["database_name"], evidence.get("schema_version")
+        ),
+    }
+
+
 class OdooProdBackupCaptureEvidence(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    schema_version: Literal[2] = 2
+    # For schema 3 the filestore artifact is the pinned directory, named by its inventory.
+    schema_version: Literal[2, 3] = 3
     backup_nonce: str = Field(pattern=r"^[0-9a-f]{64}$")
     backup_record_id: str = Field(min_length=1)
     database_name: str = Field(min_length=1)
@@ -47,4 +71,9 @@ class OdooProdBackupCaptureEvidence(BaseModel):
             raise ValueError("Online backup recovery point must include its timezone.")
         if self.attachment_file_count > self.attachment_count:
             raise ValueError("Online backup file count exceeds referenced attachments.")
+        if (
+            self.schema_version == 3
+            and self.filestore_archive_sha256 != self.attachment_inventory_sha256
+        ):
+            raise ValueError("Pinned filestore must be named by its attachment inventory.")
         return self

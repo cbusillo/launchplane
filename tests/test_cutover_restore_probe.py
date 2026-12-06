@@ -230,6 +230,16 @@ class CutoverRestoreProbeTests(unittest.TestCase):
             ["docker", "rm", "-f", "-v", self.container], [argv for argv, _ in self.commands]
         )
 
+    def test_pinned_filestore_is_named_by_its_inventory_and_streamed_uncompressed(self) -> None:
+        self.request["filestore"] = "/backup/example-filestore"
+        result = self.run_probe()
+        self.assertEqual(result["filestore_archive_sha256"], self.request["filestore_sha256"])
+        hashed = [argv[-1] for argv, _ in self.commands if "sha256sum" in argv]
+        self.assertEqual(hashed.count("/backup/attachments.json"), 2)
+        self.assertNotIn("/backup/example-filestore", hashed)
+        extracted = [argv for argv, _ in self.commands if "tar" in argv]
+        self.assertEqual([argv[argv.index("tar") + 3] for argv in extracted], ["-xf"])
+
     def test_space_hash_and_timeout_failures_are_definite_only_after_verified_cleanup(self) -> None:
         for failure in ("space", "attachment", "timeout"):
             with self.subTest(failure=failure):
