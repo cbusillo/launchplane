@@ -513,18 +513,6 @@ def require_retired_publication(
         raise ValueError("Retain custody with any possible provider effect under its original key.")
     if native_release_recipient(store, store.read_product_profile_record(record.product)):
         raise ValueError("The publishing release still owns this custody.")
-    resumed = {
-        entry["request"].get("pause_operation_id")
-        for entry in record.writer_custody
-        if entry["request"]["action"] == "resume"
-    }
-    if any(
-        entry["request"]["action"] == "pause"
-        and not entry.get("fenced")
-        and entry.get("record_id") not in resumed
-        for entry in record.writer_custody
-    ):
-        raise ValueError("A writer this custody paused has not been resumed.")
     if store.publication_operation_unsettled(record, original_key):
         raise ValueError("An operation of the published custody is still unsettled.")
     try:
@@ -616,7 +604,10 @@ def build_recipient(
         scope=scope,
         original_key=original_key,
         execution_fence_version=1,
-        writer_custody=existing.writer_custody if existing and retained_supersession else [],
+        # Writer witnesses stay live across a retained or published supersession.
+        writer_custody=existing.writer_custody
+        if existing and (retained_supersession or existing.phase == "published")
+        else [],
         request=intent,
         plan_sha256="",
         namespace="lp-prod-recipient-" + plan_digest[:32],

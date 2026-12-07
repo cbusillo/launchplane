@@ -688,12 +688,13 @@ reference remains `held`; a transient no-effect attempt does not mark it retired
 ## A later move after a published one
 
 A published move keeps its custody until it owes nothing. A later preparation,
-under a new key and the original caller, may supersede it only when all of
-these hold: the publishing Client release has finished every step, every writer
-the custody paused was resumed or fenced, no reservation of the custody, its
-recipient or its old target is running or uncertain, and the retained old
-Compose reads as not found at the provider. The store rechecks the reservations
-when it commits. A not-found read proves only that the provider fallback is
-gone; host leftovers are not proven absent, and the published record stays in
-prior-attempt history. Any other answer keeps the refusal, and a refused later
+under a new key and the original caller, may supersede it only when the
+publishing Client release has finished every step, no reservation of the
+custody, its recipient or its old target is running or uncertain, and the
+retained old Compose reads as not found at the provider. The store rechecks the
+reservations when it commits. The new generation keeps every writer witness, as
+continuation does, so a paused writer stays resumable and later cutovers still
+inspect historical writers. A not-found read proves only that the provider
+fallback is gone, not that host leftovers are absent; the published record stays
+in prior-attempt history. Any other answer keeps the refusal, and a refused later
 apply is recorded as having no provider effect. Every other guard is unchanged.

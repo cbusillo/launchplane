@@ -835,6 +835,16 @@ class ProductionRecipientTests(unittest.TestCase):
 
     def test_published_move_with_retired_old_placement_admits_a_new_move(self) -> None:
         published = self.publish_first_move()
+        witness = {
+            "record_id": "testing-pause",
+            "request": {
+                "action": "pause",
+                "binding_id": "testing",
+                "preparation_plan_sha256": published.plan_sha256,
+            },
+        }
+        published = published.model_copy(update={"writer_custody": [witness]})
+        self.replace_custody(published)
         self.retire_old_placement()
         replacement = self.adapter.current()
         self.assertEqual(replacement.retained_target_id.target_id, "new-recipient")
@@ -859,6 +869,7 @@ class ProductionRecipientTests(unittest.TestCase):
             published.model_dump(mode="json", exclude={"prior_attempts"}),
         )
         self.assertEqual(current.target_id, "next-recipient")
+        self.assertEqual(current.writer_custody, [witness])
         self.assertEqual(self.effects.count("/api/compose.create"), 2)
 
     def test_published_move_refuses_a_new_move_while_it_still_owes_anything(self) -> None:
@@ -870,14 +881,6 @@ class ProductionRecipientTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "publishing release still owns"):
             self.adapter.current()
         self.release_owner = None
-        pause = {
-            "record_id": "testing-pause",
-            "request": {"action": "pause", "binding_id": "testing", "pause_operation_id": ""},
-        }
-        self.replace_custody(published.model_copy(update={"writer_custody": [pause]}))
-        with self.assertRaisesRegex(ValueError, "has not been resumed"):
-            self.adapter.current()
-        self.replace_custody(published)
         self.unsettled_inverse(published)
         with self.assertRaisesRegex(ValueError, "still unsettled"):
             self.adapter.current()
