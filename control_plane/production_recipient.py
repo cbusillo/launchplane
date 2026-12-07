@@ -604,10 +604,8 @@ def build_recipient(
         scope=scope,
         original_key=original_key,
         execution_fence_version=1,
-        # Writer witnesses stay live across a retained or published supersession.
-        writer_custody=existing.writer_custody
-        if existing and (retained_supersession or existing.phase == "published")
-        else [],
+        # Writer witnesses stay live across every supersession.
+        writer_custody=existing.writer_custody if existing else [],
         request=intent,
         plan_sha256="",
         namespace="lp-prod-recipient-" + plan_digest[:32],

@@ -858,15 +858,40 @@ class ProductionRecipientTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "refused before provider effects"):
             self.run_operation("stale-key")
         self.adapter.request = reviewed
+        original = self.adapter.require_unchanged
+
+        def transient_read(record: Any) -> None:
+            if record.phase == "create_project":
+                raise OSError("transient provider read")
+            original(record)
+
+        with patch.object(self.adapter, "require_unchanged", side_effect=transient_read):
+            with self.assertRaisesRegex(ValueError, "refused before provider effects"):
+                self.run_operation("interrupted-key")
+        interrupted = custody(self.store, self.product, self.context)
+        assert interrupted is not None
+        self.assertEqual(interrupted.writer_custody, [witness])
+        self.adapter.request = self.adapter.request.model_copy(
+            update={"mode": "dry-run", "reviewed_plan_sha256": "", "reason": "Replan the move."}
+        )
         self.adapter.original_key = "next-move-key"
+        replacement = self.adapter.current()
+        reviewed = self.adapter.request.model_copy(
+            update={"mode": "apply", "reviewed_plan_sha256": replacement.plan_sha256}
+        )
+        self.adapter.request = reviewed
         self.assertEqual(self.adapter.execution_key(), "next-move-key")
         self.assertEqual(self.run_operation("next-move-key").response_status_code, 202)
         current = custody(self.store, self.product, self.context)
         assert current is not None
         self.assertTrue(current.qualified_at)
         self.assertEqual(
-            current.prior_attempts[-1],
+            current.prior_attempts[-2],
             published.model_dump(mode="json", exclude={"prior_attempts"}),
+        )
+        self.assertEqual(
+            current.prior_attempts[-1],
+            interrupted.model_dump(mode="json", exclude={"prior_attempts"}),
         )
         self.assertEqual(current.target_id, "next-recipient")
         self.assertEqual(current.writer_custody, [witness])
