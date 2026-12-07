@@ -14391,6 +14391,12 @@ class PostgresRecordStore(HumanSessionStore):
             target_id,
         )
 
+    def publication_operation_unsettled(self, record: Any, original_key: str) -> bool:
+        from control_plane.production_recipient import unsettled_publication_operation
+
+        with self._session_factory() as session:
+            return unsettled_publication_operation(session, record, original_key)
+
     def write_production_recipient(
         self,
         *,
@@ -14398,6 +14404,7 @@ class PostgresRecordStore(HumanSessionStore):
         replacement: dict[str, Any],
         reservation: LaunchplaneIdempotencyRecord | None = None,
         expected_authority: dict[str, Any] | None = None,
+        retired_publication: bool = False,
     ) -> None:
         """Append-only identities and compare-and-write custody, without lane publication."""
         from control_plane.contracts.production_recipient import ProductionRecipientRecord
@@ -14452,7 +14459,10 @@ class PostgresRecordStore(HumanSessionStore):
                 raise ValueError("Production recipient custody changed.")
             if previous is not None:
                 if superseding:
-                    from control_plane.production_recipient import ROUTE
+                    from control_plane.production_recipient import (
+                        ROUTE,
+                        unsettled_publication_operation,
+                    )
 
                     old_reservation = session.scalar(
                         self._idempotency_statement(
@@ -14463,16 +14473,34 @@ class PostgresRecordStore(HumanSessionStore):
                         )
                     )
                     if (
-                        any(
-                            (
-                                previous.project_id,
-                                previous.environment_id,
-                                previous.target_id,
-                                previous.qualified_at,
+                        (
+                            not (
+                                retired_publication
+                                and previous.phase == "published"
+                                and previous.publication
+                                and (
+                                    old_reservation is None or old_reservation.state == "completed"
+                                )
+                            )
+                            and (
+                                any(
+                                    (
+                                        previous.project_id,
+                                        previous.environment_id,
+                                        previous.target_id,
+                                        previous.qualified_at,
+                                    )
+                                )
+                                or old_reservation is not None
                             )
                         )
-                        or old_reservation is not None
                         or record.original_key == previous.original_key
+                        or (
+                            retired_publication
+                            and unsettled_publication_operation(
+                                session, previous, record.original_key
+                            )
+                        )
                         or (record.actor, record.scope) != (previous.actor, previous.scope)
                         or record.supersedes_plan_sha256 != previous.plan_sha256
                         or record.prior_attempts

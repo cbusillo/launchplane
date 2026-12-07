@@ -445,6 +445,90 @@ def memory_bytes(value: str) -> int:
     return int(int(match[1]) * (1024**exponent))
 
 
+def custody_reservation_ids(record: ProductionRecipientRecord) -> list[str]:
+    """Reservation IDs this custody recorded for its writers and its execution."""
+    return (
+        [entry["record_id"] for entry in record.writer_custody if entry.get("record_id")]
+        + [
+            value["record_id"]
+            for key, value in record.execution.items()
+            if key.startswith("reservation:")
+        ]
+        + (
+            [record.execution["original_reservation"]["record_id"]]
+            if record.execution.get("original_reservation")
+            else []
+        )
+    )
+
+
+def unsettled_publication_operation(
+    session: Any, record: ProductionRecipientRecord, original_key: str
+) -> bool:
+    """Any running or uncertain operation of this custody, its recipient or its old target."""
+    from sqlalchemy import or_, select
+
+    from control_plane.storage.postgres import LaunchplaneIdempotencyRow
+    from control_plane.workflows.generic_web_deploy_provider import (
+        generic_web_provider_target_key,
+    )
+
+    keys = ["production-recipient:" + record.product + ":" + record.context] + [
+        generic_web_provider_target_key(
+            provider_id="dokploy",
+            context=record.context,
+            instance="prod",
+            target_type="compose",
+            target_id=target_id,
+        )
+        for target_id in (record.target_id, record.retained_target_id.target_id)
+        if target_id
+    ]
+    rows = session.scalars(
+        select(LaunchplaneIdempotencyRow)
+        .where(
+            or_(
+                LaunchplaneIdempotencyRow.provider_target_key.in_(keys),
+                LaunchplaneIdempotencyRow.record_id.in_(custody_reservation_ids(record)),
+            ),
+            LaunchplaneIdempotencyRow.state != "completed",
+        )
+        .with_for_update()
+    ).all()
+    route = ROUTE.format(product=record.product)
+    return any((row.route_path, row.idempotency_key) != (route, original_key) for row in rows)
+
+
+def require_retired_publication(
+    store: PostgresRecordStore,
+    record: ProductionRecipientRecord,
+    host: str,
+    token: str,
+    original_key: str,
+) -> None:
+    """A finished publication whose old Compose is gone has nothing left to recover."""
+    from control_plane.client_release import native_release_recipient
+
+    if record.phase != "published" or not record.publication:
+        raise ValueError("Retain custody with any possible provider effect under its original key.")
+    if native_release_recipient(store, store.read_product_profile_record(record.product)):
+        raise ValueError("The publishing release still owns this custody.")
+    if store.publication_operation_unsettled(record, original_key):
+        raise ValueError("An operation of the published custody is still unsettled.")
+    try:
+        api.fetch_dokploy_target_payload(
+            host=host,
+            token=token,
+            target_type="compose",
+            target_id=record.retained_target_id.target_id,
+        )
+    except api.DokployRequestFailed as error:
+        if error.status_code == 404:
+            return
+        raise
+    raise ValueError("The published custody's old placement still exists.")
+
+
 def build_recipient(
     root: Path,
     store: PostgresRecordStore,
@@ -487,7 +571,7 @@ def build_recipient(
             route_path=ROUTE.format(product=product),
             idempotency_key=existing.original_key,
         )
-        if (
+        effects = (
             any(
                 (
                     existing.project_id,
@@ -497,11 +581,13 @@ def build_recipient(
                 )
             )
             or reservation is not None
-            or original_key == existing.original_key
-        ):
+        )
+        if original_key == existing.original_key or (effects and existing.phase != "published"):
             raise ValueError(
                 "Retain custody with any possible provider effect under its original key."
             )
+        if effects:
+            require_retired_publication(store, existing, host, token, original_key)
     plan_digest = canonical_sha256(
         {
             "product": product,
@@ -518,7 +604,7 @@ def build_recipient(
         scope=scope,
         original_key=original_key,
         execution_fence_version=1,
-        writer_custody=existing.writer_custody if existing and retained_supersession else [],
+        writer_custody=existing.writer_custody if existing else [],
         request=intent,
         plan_sha256="",
         namespace="lp-prod-recipient-" + plan_digest[:32],
@@ -604,6 +690,8 @@ class ProductionRecipientAdapter:
         record = custody(self.store, self.product, self.request.context)
         if record and record.continuation:
             if self.original_key != record.original_key:
+                if record.phase == "published":
+                    return self.original_key
                 raise ValueError("Retain the original preparation key.")
             return self.original_key + ":continuation:" + record.plan_sha256
         return self.original_key
@@ -939,6 +1027,11 @@ class ProductionRecipientAdapter:
                 route_path=ROUTE.format(product=self.product),
                 idempotency_key=self.execution_key(),
             )
+            later_move_over_publication = bool(
+                existing
+                and existing.phase == "published"
+                and existing.original_key != self.original_key
+            )
             started = bool(
                 reservation is None
                 or reservation.attempt > 1
@@ -946,6 +1039,7 @@ class ProductionRecipientAdapter:
                 or (
                     existing
                     and any((existing.project_id, existing.environment_id, existing.target_id))
+                    and not later_move_over_publication
                 )
             )
             record = self.current()
@@ -991,6 +1085,7 @@ class ProductionRecipientAdapter:
                 self.store.write_production_recipient(
                     expected=existing.model_dump(mode="json") if existing else None,
                     replacement=record.model_dump(mode="json"),
+                    retired_publication=existing is not None and existing.phase == "published",
                 )
             for phase, path, field, body in (
                 (
