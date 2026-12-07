@@ -735,6 +735,43 @@ class ProductionRecipientTests(unittest.TestCase):
         self.assertEqual(self.effects.count("/api/compose.create"), 1)
         self.assert_old_preserved()
 
+    def replace_custody(self, record: Any) -> None:
+        from control_plane.storage.postgres import LaunchplaneProductionRecipientRow
+
+        with self.store._session_factory() as session, session.begin():
+            row = session.get(LaunchplaneProductionRecipientRow, (self.product, self.context))
+            assert row is not None
+            row.payload = record.model_dump(mode="json")
+
+    def unsettled_inverse(self, published: Any) -> None:
+        from control_plane.contracts.idempotency_record import LaunchplaneIdempotencyRecord
+        from control_plane.workflows.generic_web_deploy_provider import (
+            generic_web_provider_target_key,
+        )
+
+        uncertain = LaunchplaneIdempotencyRecord(
+            record_id="uncertain-inverse",
+            scope="fixture-scope",
+            route_path=ROUTE.format(product=self.product) + "/inverse",
+            idempotency_key="inverse-key",
+            request_fingerprint="c" * 64,
+            state="running",
+            lease_owner="fixture-worker",
+            lease_expires_at="2099-01-01T00:00:00Z",
+            created_at="2026-12-06T00:00:00Z",
+            updated_at="2026-12-06T00:00:00Z",
+            reconciliation_key=published.plan_sha256,
+            provider_target_key=generic_web_provider_target_key(
+                provider_id="dokploy",
+                context=self.context,
+                instance="prod",
+                target_type="compose",
+                target_id=published.target_id,
+            ),
+        )
+        with self.store._session_factory() as session, session.begin():
+            session.add(self.store._idempotency_row(uncertain))
+
     def publish_first_move(self) -> Any:
         """Record the first move as published, serving from its recipient."""
         self.assertEqual(self.run_operation().response_status_code, 202)
@@ -749,12 +786,14 @@ class ProductionRecipientTests(unittest.TestCase):
                 "continuation": {"original_key": prepared.original_key},
             }
         )
-        from control_plane.storage.postgres import LaunchplaneProductionRecipientRow
-
-        with self.store._session_factory() as session, session.begin():
-            row = session.get(LaunchplaneProductionRecipientRow, (self.product, self.context))
-            assert row is not None
-            row.payload = published.model_dump(mode="json")
+        self.replace_custody(published)
+        self.release_owner: Any = None
+        self.enterContext(
+            patch(
+                "control_plane.client_release.native_release_recipient",
+                side_effect=lambda *args, **kwargs: self.release_owner,
+            )
+        )
         serving = self.old_id.model_copy(
             update={"target_id": "new-recipient", "updated_at": "2026-10-29T10:24:56Z"}
         )
@@ -801,9 +840,15 @@ class ProductionRecipientTests(unittest.TestCase):
         self.assertEqual(replacement.retained_target_id.target_id, "new-recipient")
         self.assertEqual(replacement.supersedes_plan_sha256, published.plan_sha256)
         self.assertNotEqual(replacement.namespace, published.namespace)
-        self.adapter.request = self.adapter.request.model_copy(
+        reviewed = self.adapter.request.model_copy(
             update={"mode": "apply", "reviewed_plan_sha256": replacement.plan_sha256}
         )
+        # A refused stale apply is pre-effect and cannot strand the later move.
+        self.adapter.request = reviewed.model_copy(update={"reviewed_plan_sha256": "f" * 64})
+        with self.assertRaisesRegex(ValueError, "refused before provider effects"):
+            self.run_operation("stale-key")
+        self.adapter.request = reviewed
+        self.adapter.original_key = "next-move-key"
         self.assertEqual(self.adapter.execution_key(), "next-move-key")
         self.assertEqual(self.run_operation("next-move-key").response_status_code, 202)
         current = custody(self.store, self.product, self.context)
@@ -816,31 +861,39 @@ class ProductionRecipientTests(unittest.TestCase):
         self.assertEqual(current.target_id, "next-recipient")
         self.assertEqual(self.effects.count("/api/compose.create"), 2)
 
-    def test_published_move_refuses_a_new_move_until_its_old_placement_is_retired(self) -> None:
-        from control_plane.contracts.idempotency_record import LaunchplaneIdempotencyRecord
-
+    def test_published_move_refuses_a_new_move_while_it_still_owes_anything(self) -> None:
         published = self.publish_first_move()
-        with self.assertRaisesRegex(ValueError, "Retain custody"):
+        with self.assertRaisesRegex(ValueError, "old placement still exists"):
             self.adapter.current()
         self.retire_old_placement()
-        uncertain = LaunchplaneIdempotencyRecord(
-            record_id="uncertain-inverse",
-            scope="fixture-scope",
-            route_path=ROUTE.format(product=self.product) + "/inverse",
-            idempotency_key="inverse-key",
-            request_fingerprint="c" * 64,
-            state="running",
-            lease_owner="fixture-worker",
-            lease_expires_at="2099-01-01T00:00:00Z",
-            created_at="2026-12-06T00:00:00Z",
-            updated_at="2026-12-06T00:00:00Z",
-            reconciliation_key=published.plan_sha256,
-            provider_target_key="production-recipient:" + self.product + ":" + self.context,
-        )
-        with self.store._session_factory() as session, session.begin():
-            session.add(self.store._idempotency_row(uncertain))
-        with self.assertRaisesRegex(ValueError, "Retain custody"):
+        self.release_owner = published
+        with self.assertRaisesRegex(ValueError, "publishing release still owns"):
             self.adapter.current()
+        self.release_owner = None
+        pause = {
+            "record_id": "testing-pause",
+            "request": {"action": "pause", "binding_id": "testing", "pause_operation_id": ""},
+        }
+        self.replace_custody(published.model_copy(update={"writer_custody": [pause]}))
+        with self.assertRaisesRegex(ValueError, "has not been resumed"):
+            self.adapter.current()
+        self.replace_custody(published)
+        self.unsettled_inverse(published)
+        with self.assertRaisesRegex(ValueError, "still unsettled"):
+            self.adapter.current()
+        self.assertEqual(custody(self.store, self.product, self.context), published)
+
+    def test_store_rechecks_publication_operations_when_superseding(self) -> None:
+        published = self.publish_first_move()
+        self.retire_old_placement()
+        replacement = self.adapter.current()
+        self.unsettled_inverse(published)
+        with self.assertRaisesRegex(ValueError, "Only proven pre-effect custody"):
+            self.store.write_production_recipient(
+                expected=published.model_dump(mode="json"),
+                replacement=replacement.model_dump(mode="json"),
+                retired_publication=True,
+            )
         self.assertEqual(custody(self.store, self.product, self.context), published)
 
     def test_command_memory_aliases_and_separate_values_cannot_override_the_bound(self) -> None:

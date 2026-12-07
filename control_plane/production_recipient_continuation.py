@@ -16,7 +16,12 @@ from control_plane.contracts.idempotency_record import (
     parse_launchplane_mutation_timestamp,
 )
 from control_plane.integration_allowances import canonical_sha256
-from control_plane.production_recipient import build_recipient, custody, authority_snapshot
+from control_plane.production_recipient import (
+    authority_snapshot,
+    build_recipient,
+    custody,
+    custody_reservation_ids,
+)
 from control_plane.production_recipient_fence import RETIRE_EXECUTION_PROGRAM
 from control_plane.production_recipient_host import run_recipient_program
 from control_plane.storage.postgres import (
@@ -68,21 +73,7 @@ def reservations(
                             LaunchplaneIdempotencyRow.provider_target_key
                             == "production-recipient:" + record.product + ":" + record.context,
                             LaunchplaneIdempotencyRow.record_id.in_(
-                                [
-                                    row["record_id"]
-                                    for row in record.writer_custody
-                                    if row.get("record_id")
-                                ]
-                                + [
-                                    value["record_id"]
-                                    for key, value in record.execution.items()
-                                    if key.startswith("reservation:")
-                                ]
-                                + (
-                                    [record.execution["original_reservation"]["record_id"]]
-                                    if record.execution.get("original_reservation")
-                                    else []
-                                )
+                                custody_reservation_ids(record)
                             ),
                         )
                     )

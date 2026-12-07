@@ -445,24 +445,88 @@ def memory_bytes(value: str) -> int:
     return int(int(match[1]) * (1024**exponent))
 
 
-def old_placement_retired(
+def custody_reservation_ids(record: ProductionRecipientRecord) -> list[str]:
+    """Reservation IDs this custody recorded for its writers and its execution."""
+    return (
+        [entry["record_id"] for entry in record.writer_custody if entry.get("record_id")]
+        + [
+            value["record_id"]
+            for key, value in record.execution.items()
+            if key.startswith("reservation:")
+        ]
+        + (
+            [record.execution["original_reservation"]["record_id"]]
+            if record.execution.get("original_reservation")
+            else []
+        )
+    )
+
+
+def unsettled_publication_operation(
+    session: Any, record: ProductionRecipientRecord, original_key: str
+) -> bool:
+    """Any running or uncertain operation of this custody, its recipient or its old target."""
+    from sqlalchemy import or_, select
+
+    from control_plane.storage.postgres import LaunchplaneIdempotencyRow
+    from control_plane.workflows.generic_web_deploy_provider import (
+        generic_web_provider_target_key,
+    )
+
+    keys = ["production-recipient:" + record.product + ":" + record.context] + [
+        generic_web_provider_target_key(
+            provider_id="dokploy",
+            context=record.context,
+            instance="prod",
+            target_type="compose",
+            target_id=target_id,
+        )
+        for target_id in (record.target_id, record.retained_target_id.target_id)
+        if target_id
+    ]
+    rows = session.scalars(
+        select(LaunchplaneIdempotencyRow)
+        .where(
+            or_(
+                LaunchplaneIdempotencyRow.provider_target_key.in_(keys),
+                LaunchplaneIdempotencyRow.record_id.in_(custody_reservation_ids(record)),
+            ),
+            LaunchplaneIdempotencyRow.state != "completed",
+        )
+        .with_for_update()
+    ).all()
+    route = ROUTE.format(product=record.product)
+    return any((row.route_path, row.idempotency_key) != (route, original_key) for row in rows)
+
+
+def require_retired_publication(
     store: PostgresRecordStore,
     record: ProductionRecipientRecord,
     host: str,
     token: str,
     original_key: str,
-) -> bool:
-    """A settled publication whose retained old Compose is gone has nothing left to recover."""
-    from control_plane.production_recipient_continuation import reservations
+) -> None:
+    """A finished publication whose old Compose is gone has nothing left to recover."""
+    from control_plane.client_release import native_release_recipient
 
     if record.phase != "published" or not record.publication:
-        return False
-    route = ROUTE.format(product=record.product)
+        raise ValueError("Retain custody with any possible provider effect under its original key.")
+    if native_release_recipient(store, store.read_product_profile_record(record.product)):
+        raise ValueError("The publishing release still owns this custody.")
+    resumed = {
+        entry["request"].get("pause_operation_id")
+        for entry in record.writer_custody
+        if entry["request"]["action"] == "resume"
+    }
     if any(
-        row.state != "completed" and (row.route_path, row.idempotency_key) != (route, original_key)
-        for row in reservations(store, record)
+        entry["request"]["action"] == "pause"
+        and not entry.get("fenced")
+        and entry.get("record_id") not in resumed
+        for entry in record.writer_custody
     ):
-        return False
+        raise ValueError("A writer this custody paused has not been resumed.")
+    if store.publication_operation_unsettled(record, original_key):
+        raise ValueError("An operation of the published custody is still unsettled.")
     try:
         api.fetch_dokploy_target_payload(
             host=host,
@@ -472,9 +536,9 @@ def old_placement_retired(
         )
     except api.DokployRequestFailed as error:
         if error.status_code == 404:
-            return True
+            return
         raise
-    return False
+    raise ValueError("The published custody's old placement still exists.")
 
 
 def build_recipient(
@@ -519,23 +583,23 @@ def build_recipient(
             route_path=ROUTE.format(product=product),
             idempotency_key=existing.original_key,
         )
-        if original_key == existing.original_key or (
-            (
-                any(
-                    (
-                        existing.project_id,
-                        existing.environment_id,
-                        existing.target_id,
-                        existing.qualified_at,
-                    )
+        effects = (
+            any(
+                (
+                    existing.project_id,
+                    existing.environment_id,
+                    existing.target_id,
+                    existing.qualified_at,
                 )
-                or reservation is not None
             )
-            and not old_placement_retired(store, existing, host, token, original_key)
-        ):
+            or reservation is not None
+        )
+        if original_key == existing.original_key or (effects and existing.phase != "published"):
             raise ValueError(
                 "Retain custody with any possible provider effect under its original key."
             )
+        if effects:
+            require_retired_publication(store, existing, host, token, original_key)
     plan_digest = canonical_sha256(
         {
             "product": product,
@@ -639,7 +703,7 @@ class ProductionRecipientAdapter:
         if record and record.continuation:
             if self.original_key != record.original_key:
                 if record.phase == "published":
-                    # A later move; current() admits it only after the old placement retired.
+                    # A later move; current() refuses it unless the publication is retired.
                     return self.original_key
                 raise ValueError("Retain the original preparation key.")
             return self.original_key + ":continuation:" + record.plan_sha256
@@ -983,6 +1047,10 @@ class ProductionRecipientAdapter:
                 or (
                     existing
                     and any((existing.project_id, existing.environment_id, existing.target_id))
+                    # A later move's refusal is pre-effect; those IDs belong to the publication.
+                    and not (
+                        existing.phase == "published" and existing.original_key != self.original_key
+                    )
                 )
             )
             record = self.current()
@@ -1028,7 +1096,7 @@ class ProductionRecipientAdapter:
                 self.store.write_production_recipient(
                     expected=existing.model_dump(mode="json") if existing else None,
                     replacement=record.model_dump(mode="json"),
-                    # current() admitted it only after proving the old placement retired.
+                    # current() admitted it only after proving the publication retired.
                     retired_publication=existing is not None and existing.phase == "published",
                 )
             for phase, path, field, body in (
