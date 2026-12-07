@@ -604,7 +604,6 @@ def build_recipient(
         scope=scope,
         original_key=original_key,
         execution_fence_version=1,
-        # Writer witnesses stay live across every supersession.
         writer_custody=existing.writer_custody if existing else [],
         request=intent,
         plan_sha256="",
@@ -692,7 +691,6 @@ class ProductionRecipientAdapter:
         if record and record.continuation:
             if self.original_key != record.original_key:
                 if record.phase == "published":
-                    # A later move; current() refuses it unless the publication is retired.
                     return self.original_key
                 raise ValueError("Retain the original preparation key.")
             return self.original_key + ":continuation:" + record.plan_sha256
@@ -1029,6 +1027,11 @@ class ProductionRecipientAdapter:
                 route_path=ROUTE.format(product=self.product),
                 idempotency_key=self.execution_key(),
             )
+            later_move_over_publication = bool(
+                existing
+                and existing.phase == "published"
+                and existing.original_key != self.original_key
+            )
             started = bool(
                 reservation is None
                 or reservation.attempt > 1
@@ -1036,10 +1039,7 @@ class ProductionRecipientAdapter:
                 or (
                     existing
                     and any((existing.project_id, existing.environment_id, existing.target_id))
-                    # A later move's refusal is pre-effect; those IDs belong to the publication.
-                    and not (
-                        existing.phase == "published" and existing.original_key != self.original_key
-                    )
+                    and not later_move_over_publication
                 )
             )
             record = self.current()
@@ -1085,7 +1085,6 @@ class ProductionRecipientAdapter:
                 self.store.write_production_recipient(
                     expected=existing.model_dump(mode="json") if existing else None,
                     replacement=record.model_dump(mode="json"),
-                    # current() admitted it only after proving the publication retired.
                     retired_publication=existing is not None and existing.phase == "published",
                 )
             for phase, path, field, body in (

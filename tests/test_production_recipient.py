@@ -782,7 +782,6 @@ class ProductionRecipientTests(unittest.TestCase):
             update={
                 "phase": "published",
                 "publication": {"published_at": "2026-10-29T10:24:56Z"},
-                # Real published generations are usually reached through continuation.
                 "continuation": {"original_key": prepared.original_key},
             }
         )
@@ -853,7 +852,6 @@ class ProductionRecipientTests(unittest.TestCase):
         reviewed = self.adapter.request.model_copy(
             update={"mode": "apply", "reviewed_plan_sha256": replacement.plan_sha256}
         )
-        # A refused stale apply is pre-effect and cannot strand the later move.
         self.adapter.request = reviewed.model_copy(update={"reviewed_plan_sha256": "f" * 64})
         with self.assertRaisesRegex(ValueError, "refused before provider effects"):
             self.run_operation("stale-key")
