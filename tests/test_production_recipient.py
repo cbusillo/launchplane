@@ -218,11 +218,12 @@ class ProductionRecipientTests(unittest.TestCase):
             )
             return {"environmentId": "new-environment"}
         if path == "/api/compose.create":
+            compose_id = "next-recipient" if "new-recipient" in self.provider else "new-recipient"
             self.projects[0]["environments"][0]["compose"].append(
-                {"name": body["name"], "composeId": "new-recipient"}
+                {"name": body["name"], "composeId": compose_id}
             )
-            self.provider["new-recipient"] = {
-                "composeId": "new-recipient",
+            self.provider[compose_id] = {
+                "composeId": compose_id,
                 "environmentId": body["environmentId"],
                 "appName": body["appName"],
                 "serverId": body["serverId"],
@@ -231,11 +232,11 @@ class ProductionRecipientTests(unittest.TestCase):
                 "command": None,
                 "randomize": False,
             }
-            return {"composeId": "new-recipient"}
+            return {"composeId": compose_id}
         if path == "/api/compose.update":
-            self.assertEqual(body["composeId"], "new-recipient")
-            self.provider["new-recipient"].update(body)
-            return self.provider["new-recipient"]
+            self.assertIn(body["composeId"], {"new-recipient", "next-recipient"})
+            self.provider[body["composeId"]].update(body)
+            return self.provider[body["composeId"]]
         self.fail(f"Unexpected provider effect {path}")
 
     def inspect_resources(
@@ -733,6 +734,114 @@ class ProductionRecipientTests(unittest.TestCase):
         self.assertEqual(current.supersedes_plan_sha256, prior.plan_sha256)
         self.assertEqual(self.effects.count("/api/compose.create"), 1)
         self.assert_old_preserved()
+
+    def publish_first_move(self) -> Any:
+        """Record the first move as published, serving from its recipient."""
+        self.assertEqual(self.run_operation().response_status_code, 202)
+        prepared = custody(self.store, self.product, self.context)
+        assert prepared is not None
+        self.projects.clear()
+        published = prepared.model_copy(
+            update={
+                "phase": "published",
+                "publication": {"published_at": "2026-10-29T10:24:56Z"},
+                # Real published generations are usually reached through continuation.
+                "continuation": {"original_key": prepared.original_key},
+            }
+        )
+        from control_plane.storage.postgres import LaunchplaneProductionRecipientRow
+
+        with self.store._session_factory() as session, session.begin():
+            row = session.get(LaunchplaneProductionRecipientRow, (self.product, self.context))
+            assert row is not None
+            row.payload = published.model_dump(mode="json")
+        serving = self.old_id.model_copy(
+            update={"target_id": "new-recipient", "updated_at": "2026-10-29T10:24:56Z"}
+        )
+        self.store.write_dokploy_target_id_record(serving)
+        self.store.write_provider_target_record(
+            ProviderTargetRecord.from_dokploy_records(
+                target_record=self.old, target_id_record=serving
+            )
+        )
+        self.adapter.original_key = "next-move-key"
+        self.adapter.request = self.body.model_copy(
+            update={
+                "mode": "dry-run",
+                "reviewed_plan_sha256": "",
+                "destination_server_id": "next-server",
+                "reason": "Move the published product to its own server.",
+            }
+        )
+        return published
+
+    def retire_old_placement(self) -> None:
+        from control_plane.dokploy import api
+
+        retired = self.provider.pop("old-recipient")
+
+        def read(**kwargs: Any) -> Any:
+            if kwargs["target_id"] == retired["composeId"]:
+                raise api.DokployRequestFailed(
+                    method="GET", path="/api/compose.one", detail="Not found", status_code=404
+                )
+            return deepcopy(self.provider[kwargs["target_id"]])
+
+        self.enterContext(
+            patch(
+                "control_plane.production_recipient.api.fetch_dokploy_target_payload",
+                side_effect=read,
+            )
+        )
+
+    def test_published_move_with_retired_old_placement_admits_a_new_move(self) -> None:
+        published = self.publish_first_move()
+        self.retire_old_placement()
+        replacement = self.adapter.current()
+        self.assertEqual(replacement.retained_target_id.target_id, "new-recipient")
+        self.assertEqual(replacement.supersedes_plan_sha256, published.plan_sha256)
+        self.assertNotEqual(replacement.namespace, published.namespace)
+        self.adapter.request = self.adapter.request.model_copy(
+            update={"mode": "apply", "reviewed_plan_sha256": replacement.plan_sha256}
+        )
+        self.assertEqual(self.adapter.execution_key(), "next-move-key")
+        self.assertEqual(self.run_operation("next-move-key").response_status_code, 202)
+        current = custody(self.store, self.product, self.context)
+        assert current is not None
+        self.assertTrue(current.qualified_at)
+        self.assertEqual(
+            current.prior_attempts[-1],
+            published.model_dump(mode="json", exclude={"prior_attempts"}),
+        )
+        self.assertEqual(current.target_id, "next-recipient")
+        self.assertEqual(self.effects.count("/api/compose.create"), 2)
+
+    def test_published_move_refuses_a_new_move_until_its_old_placement_is_retired(self) -> None:
+        from control_plane.contracts.idempotency_record import LaunchplaneIdempotencyRecord
+
+        published = self.publish_first_move()
+        with self.assertRaisesRegex(ValueError, "Retain custody"):
+            self.adapter.current()
+        self.retire_old_placement()
+        uncertain = LaunchplaneIdempotencyRecord(
+            record_id="uncertain-inverse",
+            scope="fixture-scope",
+            route_path=ROUTE.format(product=self.product) + "/inverse",
+            idempotency_key="inverse-key",
+            request_fingerprint="c" * 64,
+            state="running",
+            lease_owner="fixture-worker",
+            lease_expires_at="2099-01-01T00:00:00Z",
+            created_at="2026-12-06T00:00:00Z",
+            updated_at="2026-12-06T00:00:00Z",
+            reconciliation_key=published.plan_sha256,
+            provider_target_key="production-recipient:" + self.product + ":" + self.context,
+        )
+        with self.store._session_factory() as session, session.begin():
+            session.add(self.store._idempotency_row(uncertain))
+        with self.assertRaisesRegex(ValueError, "Retain custody"):
+            self.adapter.current()
+        self.assertEqual(custody(self.store, self.product, self.context), published)
 
     def test_command_memory_aliases_and_separate_values_cannot_override_the_bound(self) -> None:
         record = self.adapter.current()

@@ -445,6 +445,38 @@ def memory_bytes(value: str) -> int:
     return int(int(match[1]) * (1024**exponent))
 
 
+def old_placement_retired(
+    store: PostgresRecordStore,
+    record: ProductionRecipientRecord,
+    host: str,
+    token: str,
+    original_key: str,
+) -> bool:
+    """A settled publication whose retained old Compose is gone has nothing left to recover."""
+    from control_plane.production_recipient_continuation import reservations
+
+    if record.phase != "published" or not record.publication:
+        return False
+    route = ROUTE.format(product=record.product)
+    if any(
+        row.state != "completed" and (row.route_path, row.idempotency_key) != (route, original_key)
+        for row in reservations(store, record)
+    ):
+        return False
+    try:
+        api.fetch_dokploy_target_payload(
+            host=host,
+            token=token,
+            target_type="compose",
+            target_id=record.retained_target_id.target_id,
+        )
+    except api.DokployRequestFailed as error:
+        if error.status_code == 404:
+            return True
+        raise
+    return False
+
+
 def build_recipient(
     root: Path,
     store: PostgresRecordStore,
@@ -487,17 +519,19 @@ def build_recipient(
             route_path=ROUTE.format(product=product),
             idempotency_key=existing.original_key,
         )
-        if (
-            any(
-                (
-                    existing.project_id,
-                    existing.environment_id,
-                    existing.target_id,
-                    existing.qualified_at,
+        if original_key == existing.original_key or (
+            (
+                any(
+                    (
+                        existing.project_id,
+                        existing.environment_id,
+                        existing.target_id,
+                        existing.qualified_at,
+                    )
                 )
+                or reservation is not None
             )
-            or reservation is not None
-            or original_key == existing.original_key
+            and not old_placement_retired(store, existing, host, token, original_key)
         ):
             raise ValueError(
                 "Retain custody with any possible provider effect under its original key."
@@ -604,6 +638,9 @@ class ProductionRecipientAdapter:
         record = custody(self.store, self.product, self.request.context)
         if record and record.continuation:
             if self.original_key != record.original_key:
+                if record.phase == "published":
+                    # A later move; current() admits it only after the old placement retired.
+                    return self.original_key
                 raise ValueError("Retain the original preparation key.")
             return self.original_key + ":continuation:" + record.plan_sha256
         return self.original_key
@@ -991,6 +1028,8 @@ class ProductionRecipientAdapter:
                 self.store.write_production_recipient(
                     expected=existing.model_dump(mode="json") if existing else None,
                     replacement=record.model_dump(mode="json"),
+                    # current() admitted it only after proving the old placement retired.
+                    retired_publication=existing is not None and existing.phase == "published",
                 )
             for phase, path, field, body in (
                 (

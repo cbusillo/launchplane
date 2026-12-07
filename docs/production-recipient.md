@@ -684,3 +684,13 @@ delete, recapturing recovery or rewriting custody.
 An original volume attempt positively fenced before dispatch can continue as a
 new recorded step under the same service operation. A volume protected by a real
 reference remains `held`; a transient no-effect attempt does not mark it retired.
+
+## A later move after a published one
+
+A published move keeps its custody until its old placement is gone. A later
+preparation, under a new key and the original caller, may start only when the
+published custody's retained old Compose reads as not found at the provider and
+every reservation that custody owns has settled. Any other provider answer, or
+an unsettled reservation, keeps the refusal. The published record moves into
+prior-attempt history, and the new preparation retains the current serving
+binding as its own old placement. Every other guard is unchanged.

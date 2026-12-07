@@ -14398,6 +14398,7 @@ class PostgresRecordStore(HumanSessionStore):
         replacement: dict[str, Any],
         reservation: LaunchplaneIdempotencyRecord | None = None,
         expected_authority: dict[str, Any] | None = None,
+        retired_publication: bool = False,
     ) -> None:
         """Append-only identities and compare-and-write custody, without lane publication."""
         from control_plane.contracts.production_recipient import ProductionRecipientRecord
@@ -14463,15 +14464,27 @@ class PostgresRecordStore(HumanSessionStore):
                         )
                     )
                     if (
-                        any(
-                            (
-                                previous.project_id,
-                                previous.environment_id,
-                                previous.target_id,
-                                previous.qualified_at,
+                        (
+                            not (
+                                retired_publication
+                                and previous.phase == "published"
+                                and previous.publication
+                                and (
+                                    old_reservation is None or old_reservation.state == "completed"
+                                )
+                            )
+                            and (
+                                any(
+                                    (
+                                        previous.project_id,
+                                        previous.environment_id,
+                                        previous.target_id,
+                                        previous.qualified_at,
+                                    )
+                                )
+                                or old_reservation is not None
                             )
                         )
-                        or old_reservation is not None
                         or record.original_key == previous.original_key
                         or (record.actor, record.scope) != (previous.actor, previous.scope)
                         or record.supersedes_plan_sha256 != previous.plan_sha256
