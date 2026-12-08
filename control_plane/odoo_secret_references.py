@@ -267,7 +267,6 @@ def _new_testing_reference_authority(
     added: set[str],
     allowance_kind: ReferenceAllowanceKind,
 ) -> tuple[DokployTargetRecord, tuple[RuntimeKeySafetyPolicyRecord, ...]]:
-    # The caller admits only testing, or production before the product's first live release.
     lane_class = runtime_key_safety_environment_class(record.instance)
     parameters = {item.key: item for item in record.config_parameters}
     for key in added:
@@ -351,8 +350,8 @@ def _new_testing_reference_authority(
         for item in target.policies.integration_allowances
         if item.kind == allowance_kind and item.evidence.strip()
     }
-    # Allowances qualify a testing account; a production credential needs none.
-    if lane_class == "testing" and (
+    testing_account_allowances_apply = lane_class == "testing"
+    if testing_account_allowances_apply and (
         not required.issubset(qualified)
         or (allowance_kind == "read_only_source" and not all(required_by_key))
     ):
