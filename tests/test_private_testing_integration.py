@@ -479,6 +479,88 @@ class PrivateTestingIntegrationTests(unittest.TestCase):
                     self.assertEqual(after.apply_on, before.apply_on)
                     self.assertNotIn("private-testing-binding", plan.model_dump_json())
 
+    def test_production_reference_needs_a_product_with_no_live_release(self) -> None:
+        key = "printnode.api_key"
+        env_key = config_parameter_secret_env_key(key)
+        for use, authority, refused in (
+            ("prelaunch", "explicit", False),
+            ("prelaunch", "director_agent", True),
+            ("unknown", "explicit", True),
+            ("live", "explicit", True),
+        ):
+            with self.subTest(use=use, authority=authority), TemporaryDirectory() as directory:
+                store = FilesystemRecordStore(Path(directory))
+                profile, _ = seed_integration(store, key)
+                profile = profile.model_copy(
+                    update={
+                        "production_use": use,
+                        "production_use_authority": authority,
+                        "expected_config": profile.expected_config.model_copy(
+                            update={
+                                "managed_secret_bindings": tuple(
+                                    item.model_copy(update={"instance": "prod"})
+                                    for item in profile.expected_config.managed_secret_bindings
+                                )
+                            }
+                        ),
+                    }
+                )
+                store.write_product_profile_record(profile)
+                store.write_dokploy_target_record(
+                    DokployTargetRecord(context="cm", instance="prod", updated_at=STAMP)
+                )
+                store.write_secret_record(
+                    SecretRecord(
+                        secret_id="private-prod-secret",
+                        scope="context_instance",
+                        integration="runtime_environment",
+                        name="private-prod-secret",
+                        context="cm",
+                        instance="prod",
+                        current_version_id="prod-version",
+                        created_at=STAMP,
+                        updated_at=STAMP,
+                    )
+                )
+                store.write_secret_binding(
+                    SecretBinding(
+                        binding_id="private-prod-binding",
+                        secret_id="private-prod-secret",
+                        integration="runtime_environment",
+                        binding_key=env_key,
+                        context="cm",
+                        instance="prod",
+                        declared_secret_class="prod_only",
+                        value_source="supplied",
+                        created_at=STAMP,
+                        updated_at=STAMP,
+                    )
+                )
+                record = OdooInstanceOverrideRecord(context="cm", instance="prod", updated_at=STAMP)
+                store.write_odoo_instance_override_record(record)
+                if refused:
+                    with self.assertRaises(TestingSecretReferenceRefusal) as refusal:
+                        plan_secret_reference_reconciliation(
+                            store=store,
+                            profile=profile,
+                            record=record,
+                            keys=(key,),
+                            create_missing=True,
+                        )
+                    self.assertEqual(refusal.exception.code, "testing_lane_required")
+                    continue
+                plan, bundle = plan_secret_reference_reconciliation(
+                    store=store, profile=profile, record=record, keys=(key,), create_missing=True
+                )
+                self.assertEqual(plan.entries[0].action, "add_reference")
+                store.write_product_authority_bundle(bundle)
+                after = store.read_odoo_instance_override_record(
+                    context_name="cm", instance_name="prod"
+                )
+                self.assertEqual(
+                    after.config_parameters[0].value.secret_binding_id, "private-prod-binding"
+                )
+
     def test_post_deploy_reports_parameter_names_and_nonempty_database_presence(self) -> None:
         for present, key, verify in (
             (True, "printnode.api_key", True),
