@@ -267,6 +267,8 @@ def _new_testing_reference_authority(
     added: set[str],
     allowance_kind: ReferenceAllowanceKind,
 ) -> tuple[DokployTargetRecord, tuple[RuntimeKeySafetyPolicyRecord, ...]]:
+    # The caller admits only testing, or production before the product's first live release.
+    lane_class = runtime_key_safety_environment_class(record.instance)
     parameters = {item.key: item for item in record.config_parameters}
     for key in added:
         if not re.fullmatch(ODOO_CONFIG_PARAMETER_KEY_PATTERN, key):
@@ -288,7 +290,8 @@ def _new_testing_reference_authority(
         if allowance_kind == "dev_store" and (
             not exact_lane
             or (
-                binding.declared_secret_class not in {"testing", "non_prod"}
+                binding.declared_secret_class
+                not in ({"prod_only"} if lane_class == "prod" else {"testing", "non_prod"})
                 or binding.value_source != "supplied"
                 or not any(
                     requirement.binding_key == env_key
@@ -301,7 +304,9 @@ def _new_testing_reference_authority(
         ):
             raise TestingSecretReferenceRefusal(
                 "testing_credential_required",
-                "Declare this exact lane's managed-secret field and enter an independently supplied testing credential. Copied or provider-adopted credentials cannot create a testing reference.",
+                "Declare this exact lane's managed-secret field as production-only and enter its supplied production credential."
+                if lane_class == "prod"
+                else "Declare this exact lane's managed-secret field and enter an independently supplied testing credential. Copied or provider-adopted credentials cannot create a testing reference.",
             )
         if allowance_kind == "read_only_source" and (
             not exact_lane
@@ -346,8 +351,10 @@ def _new_testing_reference_authority(
         for item in target.policies.integration_allowances
         if item.kind == allowance_kind and item.evidence.strip()
     }
-    if not required.issubset(qualified) or (
-        allowance_kind == "read_only_source" and not all(required_by_key)
+    # Allowances qualify a testing account; a production credential needs none.
+    if lane_class == "testing" and (
+        not required.issubset(qualified)
+        or (allowance_kind == "read_only_source" and not all(required_by_key))
     ):
         raise TestingSecretReferenceRefusal(
             "integration_allowance_required",
@@ -357,7 +364,7 @@ def _new_testing_reference_authority(
         )
     evaluation = evaluate_runtime_key_safety(
         target=RuntimeKeySafetyTarget(
-            context=record.context, instance=record.instance, environment_class="testing"
+            context=record.context, instance=record.instance, environment_class=lane_class
         ),
         required_binding_keys=(selected[key].binding_key for key in added),
         secret_bindings=tuple(selected[key] for key in added),
@@ -403,9 +410,18 @@ def plan_secret_reference_reconciliation(
     added = set(keys) - set(parameters)
     if added and not create_missing:
         raise ValueError("New secret references require an explicit creation request.")
-    if added and runtime_key_safety_environment_class(record.instance) != "testing":
+    lane_class = runtime_key_safety_environment_class(record.instance)
+    if added and not (
+        lane_class == "testing"
+        or (
+            lane_class == "prod"
+            and allowance_kind == "dev_store"
+            and profile.prelaunch_bootstrap_authorized
+        )
+    ):
         raise TestingSecretReferenceRefusal(
-            "testing_lane_required", "New private integration references require a testing lane."
+            "testing_lane_required",
+            "New private integration references require a testing lane, or production before the product's first live release.",
         )
     selected = selected_config_parameter_bindings(
         record, authority, keys, create_missing=create_missing, allowance_kind=allowance_kind
