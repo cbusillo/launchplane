@@ -325,9 +325,9 @@ literals are not replaced, and distinct parameters cannot share a lossy neutral
 transport name. The normal `create_missing: false` correction remains available
 for existing references, including production.
 
-Production can also add a missing parameter before its product's first live
-release, when the product profile records `production_use: prelaunch` through
-the explicit write path. Its binding must be the exact production lane's
+Production can also add a missing parameter while its product has no live
+release. The authority is the product profile's current record:
+`production_use: prelaunch`, set through the explicit write path. Its binding must be the exact production lane's
 declared, supplied `prod_only` credential. Testing allowances do not apply, and
 the runtime key-safety policy is checked for production. Once the product is
 recorded as live, or while its use is unknown, production refuses with
