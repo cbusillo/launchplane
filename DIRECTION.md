@@ -58,7 +58,6 @@ An agent asks the Director before:
 - restoring or deleting a live site's data, or weakening a backup gate that protects a live site
 - creating credentials that can reach a live site, granting access, or changing who can merge
 - spending money or creating paid resources
-- anything a Client should weigh in on; that question goes to the Client
 
 Everything else is ordinary engineering and needs no ceremony, including
 work on products that are not live. The overall direction owns the rule for
