@@ -1,5 +1,10 @@
+import json
 import unittest
+from datetime import UTC, datetime, timedelta
+from email.message import Message
+from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
 from tempfile import TemporaryDirectory
 from typing import Any
 from unittest.mock import Mock, patch
@@ -97,6 +102,57 @@ class OutboxWorkerTests(unittest.TestCase):
         self.assertEqual(result.external_id, "102")
         self.assertEqual(result.provider_operation_key, record.provider_operation_key)
         self.assertFalse(any(call.kwargs.get("method") == "POST" for call in api.call_args_list))
+
+    def test_secondary_rate_limit_waits_for_github_and_logs_quota_without_token(self) -> None:
+        headers = Message()
+        headers["Retry-After"] = "600"
+        headers["X-RateLimit-Remaining"] = "4000"
+        refusal = HTTPError(
+            "https://api.github.com/repos/example/repo/actions/workflows/deploy.yml/runs",
+            403,
+            "Forbidden",
+            headers,
+            BytesIO(json.dumps({"message": "You have exceeded a secondary rate limit."}).encode()),
+        )
+        with TemporaryDirectory() as temporary_directory_name:
+            store = PostgresRecordStore(
+                database_url=_sqlite_database_url(
+                    Path(temporary_directory_name) / "launchplane.sqlite3"
+                )
+            )
+            store.ensure_schema()
+            delivery = _workflow_delivery()
+            payload = {k: v for k, v in delivery.payload.items() if k != "previous_run_ids"}
+            delivery = delivery.model_copy(update={"payload": payload})
+            store.write_outbox_delivery_record(delivery)
+            refused_at = datetime.now(UTC)
+            with (
+                patch(
+                    "control_plane.workflows.generic_web_promotion_workflow.resolve_launchplane_github_token",
+                    return_value="synthetic-delivery-token",
+                ),
+                patch("control_plane.workflows.launchplane.urlopen", side_effect=refusal),
+                self.assertLogs("control_plane.workflows.launchplane", level="WARNING") as logs,
+            ):
+                run_outbox_worker_once(
+                    record_store=store,
+                    control_plane_root=Path("."),
+                    lease_owner="worker-a",
+                )
+            loaded = store.read_outbox_delivery_record(delivery.delivery_id)
+            store.close()
+
+        retry_at = datetime.fromisoformat(loaded.next_attempt_at.replace("Z", "+00:00"))
+        self.assertEqual(loaded.state, "pending")
+        self.assertEqual(loaded.provider_operation_key, "")
+        self.assertGreaterEqual(
+            retry_at, refused_at.replace(microsecond=0) + timedelta(seconds=600)
+        )
+        refusal_log = "\n".join(logs.output)
+        self.assertIn("status=403", refusal_log)
+        self.assertIn("secondary_rate_limit=True", refusal_log)
+        self.assertIn('"retry-after": "600"', refusal_log)
+        self.assertNotIn("synthetic-delivery-token", refusal_log)
 
     def test_transient_github_failure_schedules_bounded_retry(self) -> None:
         with TemporaryDirectory() as temporary_directory_name:

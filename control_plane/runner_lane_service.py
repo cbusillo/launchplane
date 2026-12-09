@@ -288,13 +288,17 @@ def _request_addon_runner(
 
 
 def _launcher_failed(record: OutboxDeliveryRecord) -> bool:
-    if record.error_code == ADDON_LAUNCHER_FAILED:
+    if record.error_code == ADDON_LAUNCHER_FAILED or _dispatch_failed_before_provider(record):
         return True
     return (
         record.state == "delivered"
         and record.payload.get("run_status") == "completed"
         and record.payload.get("run_conclusion") != "success"
     )
+
+
+def _dispatch_failed_before_provider(record: OutboxDeliveryRecord) -> bool:
+    return record.state == "failed" and not record.provider_operation_key
 
 
 def _launcher_relaunches(record: OutboxDeliveryRecord | None) -> int:
