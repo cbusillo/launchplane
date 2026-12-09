@@ -697,6 +697,15 @@ def client_release_grant_allows(
         return False
     profile, decision = covered
     if decision.release_start == "rollback":
+        if profile.driver_id == "generic-web":
+            return True
+        # An Odoo rollback grant still requires readable release records.
+        try:
+            release_version(
+                store=cast(PostgresRecordStore, store), profile=profile, instance="testing"
+            )
+        except (FileNotFoundError, ValueError):
+            return False
         return True
     try:
         # An Odoo decision carries its accepted build, so testing may move on; its

@@ -499,7 +499,7 @@ class ReleaseReviewHttpTests(_ReleaseReviewHttpFixture):
                     self.assertEqual(
                         response.json()["review"]["latest_decision"]["record_id"], saved.record_id
                     )
-        self.assertEqual(self.store.list_deployment_records(), ())
+        self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     async def test_client_can_accept_again_after_a_stopped_release(self) -> None:
         from control_plane.client_release import ClientReleaseRunView
@@ -569,7 +569,7 @@ class ReleaseReviewHttpTests(_ReleaseReviewHttpFixture):
         self.assertEqual(
             len(self.store.list_release_review_decision_records(product="example-site")), 1
         )
-        self.assertEqual(self.store.list_deployment_records(), ())
+        self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     async def test_identical_release_preserves_progress_and_refuses_new_decisions(self) -> None:
         from control_plane.client_release import ClientReleaseRunView
@@ -649,7 +649,7 @@ class ReleaseReviewHttpTests(_ReleaseReviewHttpFixture):
         )
         self.assertEqual(override.status_code, 200, override.text)
         self.assertEqual(newest(), "")
-        self.assertEqual(self.store.list_deployment_records(), ())
+        self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     async def test_retry_preserves_concurrent_publication_before_issue_lookup(self) -> None:
         self.publisher.side_effect = ValueError("Source-control write unavailable")
@@ -819,7 +819,7 @@ class ReleaseReviewHttpTests(_ReleaseReviewHttpFixture):
         self.assertEqual(
             self.store.list_release_review_decision_records(product="example-site"), ()
         )
-        self.assertEqual(self.store.list_deployment_records(), ())
+        self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     async def test_owner_can_reject_after_acceptance(self) -> None:
         await self.post()

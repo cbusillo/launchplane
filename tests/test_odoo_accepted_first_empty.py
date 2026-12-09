@@ -108,6 +108,32 @@ class AcceptedFirstEmptyTests(FirstEmptyInputsFixture):
                 minted_at=self.target.updated_at,
             )
         )
+        self.qualify_testing()
+
+    def qualify_testing(self) -> None:
+        """Testing's passing deployment of the build the Client will accept."""
+        from control_plane.contracts.deployment_record import DeploymentRecord
+        from control_plane.contracts.promotion_record import (
+            ArtifactIdentityReference,
+            DeploymentEvidence,
+        )
+
+        self.store.write_deployment_record(
+            DeploymentRecord(
+                record_id=f"testing-{self.artifact.artifact_id}",
+                context=self.context,
+                instance="testing",
+                artifact_identity=ArtifactIdentityReference(artifact_id=self.artifact.artifact_id),
+                source_git_ref=self.artifact.source_commit,
+                deploy=DeploymentEvidence(
+                    status="pass",
+                    deploy_mode="dokploy-compose-api",
+                    target_type="compose",
+                    target_name="testing",
+                    finished_at="2026-01-01T00:00:00Z",
+                ),
+            )
+        )
 
     @staticmethod
     def read(path: str) -> Any:
@@ -1565,6 +1591,7 @@ class AcceptedFirstEmptyTests(FirstEmptyInputsFixture):
                 minted_at="2026-11-12T16:00:00Z",
             )
         )
+        self.qualify_testing()
         self.fail_deployment = False
         self.complete_drill(expected_first_mode="existing")
 
