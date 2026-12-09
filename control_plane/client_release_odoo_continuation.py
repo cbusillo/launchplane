@@ -614,7 +614,7 @@ def resume_recaptured_odoo_promotion(
         evidence = qualify_odoo_continuation(
             store, root, profile.product, decision.record_id, review, actor
         )
-        if evidence.recapture is not None:
+        if evidence.recapture is not None or evidence.operation != original:
             return ""
         applied = review.model_copy(update={"apply": True, "expected_digest": evidence.digest})
         if not _continue_promotion(store, root, evidence, applied, actor):

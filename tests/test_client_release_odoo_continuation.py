@@ -1031,23 +1031,23 @@ class OdooAcceptedContinuationPostgresTests(OdooAcceptedContinuationTests):
         )
 
     async def test_apply_completes_when_its_checks_read_the_published_testing_copy(self) -> None:
-        from control_plane import client_release
+        from control_plane.release_review import release_version
         from control_plane.testing_publication_storage import read_snapshot
-
-        real_release_version = client_release.release_version
 
         def through_published_copy(**kwargs: Any) -> Any:
             try:
                 read_snapshot(self.store, product=PRODUCT, context=CONTEXT)
             except (FileNotFoundError, KeyError, ValueError):
                 pass
-            return real_release_version(**kwargs)
+            return release_version(**kwargs)
 
         self.fail_before_result()
         with self.providers():
             body = await self.reviewed_body()
             responses: list[Response] = []
-            with patch.object(client_release, "release_version", through_published_copy):
+            with patch(
+                "control_plane.client_release.release_version", side_effect=through_published_copy
+            ):
                 caller = threading.Thread(
                     target=lambda: responses.append(asyncio.run(self.continuation(body))),
                     daemon=True,
