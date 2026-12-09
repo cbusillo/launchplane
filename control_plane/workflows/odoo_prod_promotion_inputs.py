@@ -142,9 +142,12 @@ def _odoo_result_from_generic(
     )
 
 
-def build_odoo_prod_backup_record_id(*, context: str, instance: str, request_id: str) -> str:
-    return build_generic_promotion_backup_record_id(
+def build_odoo_prod_backup_record_id(
+    *, context: str, instance: str, request_id: str, continuation: int = 0
+) -> str:
+    record_id = build_generic_promotion_backup_record_id(
         context=context,
         instance=instance,
         request_id=request_id,
     )
+    return f"{record_id}-continued-{continuation}" if continuation else record_id

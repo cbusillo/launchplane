@@ -134,12 +134,18 @@ def require_pre_effect_original(
         or odoo_release_wrote_production(operation)
         or not operation.checkpoints
         or operation.checkpoints[0].phase != "created"
-        or operation.checkpoints[-1].phase != "promotion_started"
-        or not {"validated", "logical_backup_started", "logical_backup_completed"}.issubset(
+        or operation.checkpoints[-1].phase not in {"promotion_started", "logical_backup_started"}
+        or not {"validated", "logical_backup_started"}.issubset(
             checkpoint.phase for checkpoint in operation.checkpoints
         )
+        or operation.checkpoints[-1].phase == "promotion_started"
+        and "logical_backup_completed" not in {item.phase for item in operation.checkpoints}
     ):
         raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
+    if operation.checkpoints[-1].phase == "logical_backup_started":
+        _require_stopped_at_logical_backup(store, operation, decision, backup)
+        require_odoo_release_recovery_pin(store, operation)
+        return operation, None
     if result is None and not operation.error_code:
         require_odoo_release_recovery_pin(store, operation)
         return operation, None
@@ -188,6 +194,46 @@ def require_pre_effect_original(
         raise BackupContinuationRefused("odoo_original_receipt_mismatch")
     require_odoo_release_recovery_pin(store, operation)
     return operation, promotion
+
+
+def _require_stopped_at_logical_backup(
+    store: PostgresRecordStore,
+    operation: OdooProdPromotionOperationRecord,
+    decision: ReleaseReviewDecisionRecord,
+    backup: VeriReelProdBackupGateOperationRecord,
+) -> None:
+    result = operation.result
+    if (
+        operation.error_code != "promotion_fail"
+        or result is None
+        or result.run_status != "fail"
+        or result.input_status != "ready"
+        or result.backup_status != "fail"
+        or (
+            result.promotion_status,
+            result.deployment_status,
+            result.post_deploy_status,
+            result.destination_health_status,
+        )
+        != ("skipped", "skipped", "skipped", "skipped")
+        or result.deployment_record_id
+        or result.promotion_record_id
+        or result.request_id != operation.request.request_id
+        or result.artifact_id != decision.checklist.candidate.artifact_id
+        or result.source_git_ref != decision.checklist.candidate.source_commit
+        or result.infrastructure_backup_record_id != backup.backup_record_id
+    ):
+        raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
+    try:
+        logical = store.read_backup_gate_record(result.backup_record_id)
+    except FileNotFoundError as error:
+        raise BackupContinuationRefused("odoo_original_receipt_mismatch") from error
+    if (
+        logical.source != BACKUP_GATE_SOURCE
+        or logical.status != "fail"
+        or (logical.context, logical.instance) != (operation.context, operation.instance)
+    ):
+        raise BackupContinuationRefused("odoo_original_receipt_mismatch")
 
 
 def continuation_left_capture_unused(store: object, promotion: PromotionRecord) -> bool:

@@ -45,6 +45,7 @@ from control_plane.contracts.odoo_prod_promotion_operation import (
     OdooProdPromotionOperationPhase,
     OdooProdPromotionOperationRecord,
     OdooProdPromotionRunResult,
+    odoo_promotion_continuations,
 )
 from control_plane.contracts.authz_policy_record import LaunchplaneAuthzPolicyRecord
 from control_plane.contracts.odoo_prod_rollback_operation import (
@@ -2035,6 +2036,7 @@ def _execute_prod_promotion_operation(
             )
             if operation.authorization.release_decision_record_id
             else None,
+            continuation=odoo_promotion_continuations(operation),
         )
 
     def terminal(

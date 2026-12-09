@@ -76,6 +76,8 @@ class OdooProdBackupGateStore(Protocol):
 
     def write_backup_gate_record(self, record: BackupGateRecord) -> None: ...
 
+    def read_backup_gate_record(self, record_id: str) -> BackupGateRecord: ...
+
 
 class OdooProdBackupVerificationStore(Protocol):
     def read_dokploy_target_record(
@@ -460,6 +462,13 @@ def _write_backup_verification_record(
     return verification_record
 
 
+def _passing_backup_owns_record(record_store: OdooProdBackupGateStore, record_id: str) -> bool:
+    try:
+        return record_store.read_backup_gate_record(record_id).status == "pass"
+    except FileNotFoundError:
+        return False
+
+
 def _write_backup_gate_record(
     *,
     record_store: OdooProdBackupGateStore,
@@ -510,6 +519,14 @@ def execute_odoo_prod_backup_gate(
         runtime_values=runtime_values,
         backup_record_id=request.backup_record_id,
     )
+    if _passing_backup_owns_record(typed_record_store, request.backup_record_id):
+        return OdooProdBackupGateResult(
+            context=request.context,
+            instance=request.instance,
+            backup_record_id=request.backup_record_id,
+            backup_status="fail",
+            error_message="A passing backup already owns this record; a new attempt needs its own.",
+        )
     _write_backup_gate_record(
         record_store=typed_record_store,
         request=request,
