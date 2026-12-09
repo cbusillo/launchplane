@@ -138,6 +138,27 @@ class OdooProdPromotionResult(BaseModel):
     error_message: str = ""
 
 
+def infrastructure_capture_is_release_backup(
+    decision: ReleaseReviewDecisionRecord | None,
+    *,
+    cutover: bool,
+    infrastructure_backup_record_id: str,
+) -> bool:
+    """Whether a release's snapshot plus PBS capture is its whole backup.
+
+    Two-slot and first releases keep their logical backup, which carries data.
+    """
+    from control_plane.contracts.release_review import AbsentProduction
+
+    return (
+        decision is not None
+        and decision.decision == "accepted"
+        and not isinstance(decision.checklist.production, AbsentProduction)
+        and not cutover
+        and bool(infrastructure_backup_record_id)
+    )
+
+
 def execute_odoo_prod_promotion(
     *,
     control_plane_root: Path,
@@ -265,11 +286,14 @@ def execute_odoo_prod_promotion(
             and backup_gate.evidence.get("authority_sha256")
             == release_decision.checklist.production.authority_sha256
         )
-        # An accepted in-place release names its verified infrastructure capture,
-        # checked above, as its backup gate instead of an in-guest logical backup.
+        # A Client-accepted in-place release names its verified infrastructure
+        # capture, checked above, as its backup gate instead of a logical backup.
         infrastructure_gate = (
-            release_decision is not None
-            and cutover_plan is None
+            infrastructure_capture_is_release_backup(
+                release_decision,
+                cutover=cutover_plan is not None,
+                infrastructure_backup_record_id=request.infrastructure_backup_record_id,
+            )
             and request.backup_record_id == request.infrastructure_backup_record_id
         )
         if (

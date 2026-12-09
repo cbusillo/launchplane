@@ -260,6 +260,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         """Record an attempt stopped at the in-guest logical backup releases used to take."""
         self.fail_before_result(decision_inputs=True)
         phases = [checkpoint.phase for checkpoint in self.failed.checkpoints]
+        validated = self.failed.checkpoints[: phases.index("validated") + 1]
         self.store.write_backup_gate_record(
             BackupGateRecord(
                 record_id="fixture-logical-backup",
@@ -274,9 +275,12 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             update={
                 "attempt": attempt,
                 "error_code": "promotion_fail",
-                "checkpoints": self.failed.checkpoints[
-                    : phases.index("logical_backup_started") + 1
-                ],
+                "checkpoints": (
+                    *validated,
+                    OdooProdPromotionCheckpoint(
+                        phase="logical_backup_started", recorded_at=validated[-1].recorded_at
+                    ),
+                ),
                 "result": OdooProdPromotionRunResult(
                     context=CONTEXT,
                     from_instance="testing",
@@ -750,6 +754,64 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.assertEqual(pending.attempt, 0)
             self.deliver_continued_promotion()
         self.assertEqual(self.logical_ids, [])
+
+    async def test_a_refused_promotion_continues_after_its_gating_capture_is_retaken(
+        self,
+    ) -> None:
+        from tests.test_generic_web_client_release import expired_backup_clock
+
+        self.refuse_original()
+        assert self.failed.result is not None
+        self.assertEqual(
+            self.failed.result.backup_record_id,
+            self.original.request.infrastructure_backup_record_id,
+        )
+        with self.providers():
+            self.ready_plan()
+            body: dict[str, object] = {"reason": "Fictional capture aged out after a refusal"}
+            with expired_backup_clock(self.store, self.backup_id):
+                reviewed = await self.continuation(body)
+                self.assertEqual(reviewed.json()["operation_id"], self.backup_id, reviewed.text)
+                applied = await self.continuation(
+                    {**body, "apply": True, "expected_digest": reviewed.json()["review_digest"]}
+                )
+                self.assertEqual(applied.json()["status"], "queued", applied.text)
+            await asyncio.sleep(1.1)  # The retaken capture's evidence differs.
+            self.capture_backup()
+            self.assertEqual(self.advance(), (self.operation_id,))
+            self.deliver_continued_promotion()
+
+    def test_only_a_client_accepted_in_place_release_skips_its_logical_backup(self) -> None:
+        from control_plane.contracts.release_review import AbsentProduction
+        from control_plane.workflows.odoo_prod_promotion import (
+            infrastructure_capture_is_release_backup,
+        )
+
+        capture = self.original.request.infrastructure_backup_record_id
+        first = self.accepted.model_copy(
+            update={
+                "checklist": self.accepted.checklist.model_copy(
+                    update={"production": AbsentProduction.model_construct()}
+                )
+            }
+        )
+        self.assertTrue(
+            infrastructure_capture_is_release_backup(
+                self.accepted, cutover=False, infrastructure_backup_record_id=capture
+            )
+        )
+        for name, release, cutover in (
+            ("hotfix", self.accepted.model_copy(update={"decision": "temporary_hotfix"}), False),
+            ("override", self.accepted.model_copy(update={"decision": "overridden"}), False),
+            ("first release", first, False),
+            ("two-slot", self.accepted, True),
+        ):
+            with self.subTest(name):
+                self.assertFalse(
+                    infrastructure_capture_is_release_backup(
+                        release, cutover=cutover, infrastructure_backup_record_id=capture
+                    )
+                )
 
     async def test_one_recapture_continues_the_original_promotion_only_once(self) -> None:
         from tests.test_generic_web_client_release import expired_backup_clock

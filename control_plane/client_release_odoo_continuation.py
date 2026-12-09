@@ -111,6 +111,7 @@ def require_pre_effect_original(
         expected_artifact_id=decision.checklist.candidate.artifact_id,
     )
     result = operation.result
+    phases = {checkpoint.phase for checkpoint in operation.checkpoints}
     if (
         operation.status != "fail"
         or operation.phase != "failed"
@@ -133,11 +134,13 @@ def require_pre_effect_original(
         or not operation.checkpoints
         or operation.checkpoints[0].phase != "created"
         or operation.checkpoints[-1].phase not in {"promotion_started", "logical_backup_started"}
-        or not {"validated", "logical_backup_started"}.issubset(
-            checkpoint.phase for checkpoint in operation.checkpoints
-        )
-        or operation.checkpoints[-1].phase == "promotion_started"
-        and "logical_backup_completed" not in {item.phase for item in operation.checkpoints}
+        or "validated" not in phases
+        or "logical_backup_started" in phases
+        and operation.checkpoints[-1].phase == "promotion_started"
+        and "logical_backup_completed" not in phases
+        or "logical_backup_started" not in phases
+        and result is not None
+        and result.backup_record_id != backup.backup_record_id
     ):
         raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
     if operation.checkpoints[-1].phase == "logical_backup_started":
@@ -166,7 +169,13 @@ def require_pre_effect_original(
     ):
         raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
     promotion = store.read_promotion_record(result.promotion_record_id)
-    logical = store.read_backup_gate_record(result.backup_record_id)
+    # A capture-only gate is bound below by record and operation id; the capture
+    # itself is checked again, or retaken, before the promotion continues.
+    logical = (
+        None
+        if result.backup_record_id == backup.backup_record_id
+        else store.read_backup_gate_record(result.backup_record_id)
+    )
     evidence = promotion.backup_gate.evidence
     if (
         promotion.deploy.status != "fail"
@@ -183,16 +192,14 @@ def require_pre_effect_original(
         or promotion.backup_record_id != result.backup_record_id
         or evidence.get("infrastructure_backup_record_id") != backup.backup_record_id
         or evidence.get("infrastructure_backup_operation_id") != backup.operation_id
-        or logical.source
-        != (
-            "launchplane-production-backup-gate"
-            if result.backup_record_id == backup.backup_record_id
-            else BACKUP_GATE_SOURCE
+        or logical is not None
+        and (
+            logical.source != BACKUP_GATE_SOURCE
+            or logical.status != "pass"
+            or not logical.required
+            or (logical.context, logical.instance) != (operation.context, operation.instance)
+            or any(evidence.get(key) != value for key, value in logical.evidence.items())
         )
-        or logical.status != "pass"
-        or not logical.required
-        or (logical.context, logical.instance) != (operation.context, operation.instance)
-        or any(evidence.get(key) != value for key, value in logical.evidence.items())
     ):
         raise BackupContinuationRefused("odoo_original_receipt_mismatch")
     require_odoo_release_recovery_pin(store, operation)

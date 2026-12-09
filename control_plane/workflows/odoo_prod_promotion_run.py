@@ -47,6 +47,9 @@ from control_plane.workflows.odoo_prod_promotion_inputs import (
     OdooProdPromotionInputsStore,
     resolve_odoo_prod_promotion_inputs,
 )
+from control_plane.workflows.odoo_prod_promotion import (
+    infrastructure_capture_is_release_backup,
+)
 
 
 class OdooProdPromotionRunStore(
@@ -310,9 +313,23 @@ def execute_odoo_prod_promotion_run(
                 error_message=str(error),
             )
     record_phase("validated")
-    if provider_effect_checkpoint is not None:
-        provider_effect_checkpoint(ODOO_LOGICAL_BACKUP_EFFECT)
-    record_phase("logical_backup_started")
+    from control_plane.contracts.release_review import AbsentProduction
+
+    absent = release_decision is not None and isinstance(
+        release_decision.checklist.production, AbsentProduction
+    )
+    # A Client-accepted in-place release is backed up by its checked snapshot plus
+    # PBS capture, which the promotion reads again before the deploy. No in-guest
+    # logical backup is taken (cbusillo/direction#194).
+    capture_only = infrastructure_capture_is_release_backup(
+        release_decision,
+        cutover=cutover_plan is not None or continuation_plan is not None,
+        infrastructure_backup_record_id=request.infrastructure_backup_record_id,
+    )
+    if not capture_only:
+        if provider_effect_checkpoint is not None:
+            provider_effect_checkpoint(ODOO_LOGICAL_BACKUP_EFFECT)
+        record_phase("logical_backup_started")
     original_backup = None
     if cutover_plan is not None:
         from control_plane.odoo_cutover_plan import cutover_record_id
@@ -327,11 +344,6 @@ def execute_odoo_prod_promotion_run(
                 )
         except FileNotFoundError:
             pass
-    from control_plane.contracts.release_review import AbsentProduction
-
-    absent = release_decision is not None and isinstance(
-        release_decision.checklist.production, AbsentProduction
-    )
     if original_backup is not None:
         from control_plane.workflows.odoo_prod_backup_gate import BACKUP_GATE_SOURCE
 
@@ -350,15 +362,7 @@ def execute_odoo_prod_promotion_run(
         )
     elif continuation_plan is not None:
         raise ValueError("continuation lacks its original ordinary logical backup gate")
-    elif (
-        cutover_plan is None
-        and not absent
-        and release_decision is not None
-        and request.infrastructure_backup_record_id
-    ):
-        # An accepted in-place release is backed up by its checked snapshot plus
-        # PBS capture, which the promotion reads again before the deploy. No
-        # in-guest logical backup is taken (cbusillo/direction#194).
+    elif capture_only:
         inputs_result = inputs_result.model_copy(
             update={"backup_record_id": request.infrastructure_backup_record_id}
         )
@@ -416,7 +420,8 @@ def execute_odoo_prod_promotion_run(
             error_message=backup_result.error_message or "Odoo prod backup gate failed.",
         )
 
-    record_phase("logical_backup_completed")
+    if not capture_only:
+        record_phase("logical_backup_completed")
     if provider_effect_checkpoint is not None:
         provider_effect_checkpoint(ODOO_PROD_DEPLOY_EFFECT)
     record_phase("promotion_started")
