@@ -318,9 +318,6 @@ def execute_odoo_prod_promotion_run(
     absent = release_decision is not None and isinstance(
         release_decision.checklist.production, AbsentProduction
     )
-    # A Client-accepted in-place release is backed up by its checked snapshot plus
-    # PBS capture, which the promotion reads again before the deploy. No in-guest
-    # logical backup is taken (cbusillo/direction#194).
     capture_only = infrastructure_capture_is_release_backup(
         release_decision,
         cutover=cutover_plan is not None or continuation_plan is not None,

@@ -169,11 +169,10 @@ def require_pre_effect_original(
     ):
         raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
     promotion = store.read_promotion_record(result.promotion_record_id)
-    # A capture-only gate is bound below by record and operation id; the capture
-    # itself is checked again, or retaken, before the promotion continues.
+    gated_by_capture_ids_alone = result.backup_record_id == backup.backup_record_id
     logical = (
         None
-        if result.backup_record_id == backup.backup_record_id
+        if gated_by_capture_ids_alone
         else store.read_backup_gate_record(result.backup_record_id)
     )
     evidence = promotion.backup_gate.evidence
@@ -632,8 +631,6 @@ def _continue_promotion(
             "result": None,
             "error_code": "",
             "error_message": "",
-            # A continuation is reviewed and only reaches an attempt that wrote
-            # nothing to production, so it starts a fresh attempt budget.
             "attempt": 0,
             "checkpoints": (operation.checkpoints[0],),
         }

@@ -442,8 +442,6 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         promoted, dispatched = self.run_accepted_promotion()
         self.assertEqual(promoted.status, "pass", promoted.error_message)
         self.assertEqual(dispatched, 1)
-        # The checked snapshot plus PBS capture is the release backup; no in-guest
-        # logical backup runs.
         self.assertEqual(self.logical_ids, [])
         assert promoted.result is not None
         capture = promoted.request.infrastructure_backup_record_id
@@ -776,7 +774,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                     {**body, "apply": True, "expected_digest": reviewed.json()["review_digest"]}
                 )
                 self.assertEqual(applied.json()["status"], "queued", applied.text)
-            await asyncio.sleep(1.1)  # The retaken capture's evidence differs.
+            await asyncio.sleep(1.1)
             self.capture_backup()
             self.assertEqual(self.advance(), (self.operation_id,))
             self.deliver_continued_promotion()

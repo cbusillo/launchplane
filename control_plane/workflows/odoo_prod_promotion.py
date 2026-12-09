@@ -286,8 +286,6 @@ def execute_odoo_prod_promotion(
             and backup_gate.evidence.get("authority_sha256")
             == release_decision.checklist.production.authority_sha256
         )
-        # A Client-accepted in-place release names its verified infrastructure
-        # capture, checked above, as its backup gate instead of a logical backup.
         infrastructure_gate = (
             infrastructure_capture_is_release_backup(
                 release_decision,

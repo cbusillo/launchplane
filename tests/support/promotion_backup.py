@@ -29,7 +29,6 @@ def stub_verified_promotion_backup(
     )
 
     def verified(**kwargs: object) -> BackupGateEvidence:
-        # A verified capture always has its passing record.
         record_id = cast(str, kwargs["backup_record_id"])
         if record and record_id:
             store = cast(Any, kwargs["record_store"])
