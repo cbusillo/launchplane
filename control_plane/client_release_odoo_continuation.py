@@ -124,9 +124,6 @@ def require_pre_effect_original(
     ):
         raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
     if result is None and not operation.error_code:
-        # The promotion stopped before producing a result or a production write,
-        # for example when its checklist reread failed. Qualification still
-        # refuses a capture that any promotion record has used.
         require_odoo_release_recovery_pin(store, operation)
         return operation, None
     if (
