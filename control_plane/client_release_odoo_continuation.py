@@ -313,6 +313,7 @@ def qualify_odoo_continuation(
             control_plane_root=root,
             record_store=store,
             request=operation.request,
+            release_decision=decision,
             active_promotion_record_id=promotion_record_id,
         )
         if (

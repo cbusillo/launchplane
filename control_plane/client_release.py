@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 from time import monotonic
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import click
 from pydantic import BaseModel, ConfigDict, Field
@@ -109,12 +109,17 @@ from control_plane.odoo_release_recovery import (
 )
 from control_plane.odoo_stable_lane import OdooStableLaneOperationConflictError
 from control_plane.release_review import (
+    AcceptedReleaseRefused,
     ReleaseEvidenceUnavailable,
+    ReleaseReviewStore,
+    accepted_release_candidate,
+    accepted_release_source,
     current_release_review,
     release_version,
     recorded_generic_web_testing_version,
 )
 from control_plane.release_review_record import publish_release_decision
+from control_plane.artifact_release_inputs import repository_key
 from control_plane.generic_web_promotion_http import (
     GENERIC_WEB_PROD_PROMOTION_ROUTE,
     GenericWebProdPromotionEnvelope,
@@ -691,21 +696,30 @@ def client_release_grant_allows(
     if covered is None:
         return False
     profile, decision = covered
-    if decision.release_start == "rollback" and profile.driver_id == "generic-web":
+    if decision.release_start == "rollback":
+        if profile.driver_id == "generic-web":
+            return True
+        try:
+            release_version(
+                store=cast(PostgresRecordStore, store), profile=profile, instance="testing"
+            )
+        except (FileNotFoundError, ValueError):
+            return False
         return True
     try:
-        testing = (
-            recorded_generic_web_testing_version(
-                store=cast(PostgresRecordStore, store), profile=profile
-            )
-            if profile.driver_id == "generic-web"
-            else release_version(
-                store=cast(PostgresRecordStore, store), profile=profile, instance="testing"
+        candidate = (
+            accepted_release_candidate(cast(ReleaseReviewStore, store), profile, decision)[1]
+            if profile.driver_id == "odoo"
+            else recorded_generic_web_testing_version(
+                store=cast(ReleaseReviewStore, store), profile=profile
             )
         )
     except (FileNotFoundError, ValueError):
         return False
-    return decision.release_start == "rollback" or testing == decision.checklist.candidate
+    return candidate == decision.checklist.candidate and (
+        profile.driver_id != "odoo"
+        or repository_key(decision.checklist.repository) == repository_key(profile.repository)
+    )
 
 
 def _generic_web_release_authority_allows(
@@ -876,17 +890,12 @@ def read_client_release_step_views(
 _TESTING_RELEASE_CHANGED_MESSAGE = "Testing has moved to a different version. Qualify this accepted artifact and revision again, or accept the new candidate for its own release."
 
 
-def _release_needs_testing(
-    profile: LaunchplaneProductProfileRecord, views: tuple[ClientReleaseStepView, ...]
-) -> bool:
+def _release_needs_testing(views: tuple[ClientReleaseStepView, ...]) -> bool:
     next_step = next(view for view in views if view.status != "pass")
     return not (
-        profile.driver_id == "generic-web"
-        and (
-            next_step.kind == "rollback"
-            or next_step.kind == "promote"
-            and next_step.status in {"pending", "running"}
-        )
+        next_step.kind == "rollback"
+        or next_step.kind == "promote"
+        and next_step.status in {"pending", "running"}
     )
 
 
@@ -1091,12 +1100,8 @@ def _release_run_blocked_reason(
         return ""
     try:
         candidate = (
-            (
-                recorded_generic_web_testing_version(store=store, profile=profile)
-                if profile.driver_id == "generic-web"
-                else release_version(store=store, profile=profile, instance="testing")
-            )
-            if _release_needs_testing(profile, views)
+            recorded_generic_web_testing_version(store=cast(Any, store), profile=profile)
+            if profile.driver_id == "generic-web" and _release_needs_testing(views)
             else None
         )
     except (FileNotFoundError, ValueError) as error:
@@ -1151,6 +1156,15 @@ def _release_run_blocked_reason(
         and production in (decision.checklist.production, decision.checklist.candidate)
     ):
         return "The production version has changed since this release was accepted. Its release evidence must be reviewed before it can advance."
+    if (
+        profile.driver_id == "odoo"
+        and next_step.kind in {"backup", "promote"}
+        and next_step.status == "not_started"
+    ):
+        try:
+            accepted_release_source(record_store=store, profile=profile, decision=decision)
+        except AcceptedReleaseRefused as error:
+            return error.message
     return ""
 
 
@@ -1169,7 +1183,7 @@ def read_client_release_run(
         or run.blocked_reason
         or run.state not in {"waiting", "running"}
         or profile.driver_id != "generic-web"
-        or not _release_needs_testing(profile, run.steps)
+        or not _release_needs_testing(run.steps)
     ):
         return run
     try:
@@ -2047,6 +2061,17 @@ def _require_current_release(
     require_publication: bool = True,
 ) -> None:
     checklist = decision.checklist
+    if profile.driver_id == "odoo":
+        try:
+            accepted_release_source(
+                record_store=store,
+                profile=profile,
+                decision=decision,
+                require_publication=require_publication,
+            )
+        except AcceptedReleaseRefused as error:
+            raise ClientReleaseNotReady(error.code) from error
+        return
     # Cheap reads first, so a stale acceptance does not read GitHub on every poll.
     try:
         production = release_version(store=store, profile=profile, instance="prod")
@@ -2054,39 +2079,30 @@ def _require_current_release(
         raise ClientReleaseNotReady("release_record_missing") from error
     if production != checklist.production:
         raise ClientReleaseNotReady("release_changed")
-    if profile.driver_id == "generic-web":
-        _require_qualified_generic_web_release_source(store, profile, decision)
-    else:
-        try:
-            candidate = release_version(store=store, profile=profile, instance="testing")
-        except (FileNotFoundError, ValueError) as error:
-            raise ClientReleaseNotReady("release_record_missing") from error
-        if candidate != checklist.candidate:
-            raise ClientReleaseNotReady("release_changed")
+    _require_qualified_generic_web_release_source(store, profile, decision)
     review = current_release_review(
         control_plane_root=control_plane_root,
         record_store=store,
         profile=profile,
         standing=decision.acceptance_source == "director_standing",
     )
-    if profile.driver_id == "generic-web":
-        if (
-            review.latest_decision is not None
-            and review.latest_decision.record_id != decision.record_id
-        ):
-            raise ClientReleaseNotReady("release_not_accepted")
-        if review.unavailable_reason in {
-            "candidate_identity_missing",
-            "candidate_operation_unresolved",
-        }:
-            raise GenericWebPromotionSourceRefused(
-                str(ReleaseEvidenceUnavailable(review.unavailable_reason))
-            )
-        if review.checklist is not None:
-            if review.checklist.production != checklist.production:
-                raise ClientReleaseNotReady("release_changed")
-            if review.checklist.candidate != checklist.candidate:
-                raise GenericWebPromotionSourceRefused("The accepted testing release changed.")
+    if (
+        review.latest_decision is not None
+        and review.latest_decision.record_id != decision.record_id
+    ):
+        raise ClientReleaseNotReady("release_not_accepted")
+    if review.unavailable_reason in {
+        "candidate_identity_missing",
+        "candidate_operation_unresolved",
+    }:
+        raise GenericWebPromotionSourceRefused(
+            str(ReleaseEvidenceUnavailable(review.unavailable_reason))
+        )
+    if review.checklist is not None:
+        if review.checklist.production != checklist.production:
+            raise ClientReleaseNotReady("release_changed")
+        if review.checklist.candidate != checklist.candidate:
+            raise GenericWebPromotionSourceRefused("The accepted testing release changed.")
     if (
         not (review.approved if require_publication else review.checklist_complete)
         or review.checklist_digest != decision.checklist_digest
@@ -2158,6 +2174,7 @@ def _queue_promotion(
         control_plane_root=control_plane_root,
         record_store=cast(OdooProdPromotionRunStore, store),
         request=request,
+        release_decision=decision,
     )
     if admission.blocked_reason:
         raise ClientReleaseNotReady("promotion_not_ready")
@@ -2215,16 +2232,9 @@ def _queue_rollback(
     checklist = decision.checklist
     try:
         production = release_version(store=store, profile=profile, instance="prod")
-        testing = (
-            release_version(store=store, profile=profile, instance="testing")
-            if profile.driver_id != "generic-web"
-            else None
-        )
     except (FileNotFoundError, ValueError) as error:
         raise ClientReleaseNotReady("release_record_missing") from error
-    if production.artifact_id != checklist.candidate.artifact_id or (
-        testing is not None and testing.artifact_id != checklist.candidate.artifact_id
-    ):
+    if production.artifact_id != checklist.candidate.artifact_id:
         raise ClientReleaseNotReady("release_changed")
     target_artifact_id = checklist.production.artifact_id
     if profile.driver_id == "generic-web":

@@ -7427,7 +7427,7 @@ class RealPostgresStorageConcurrencyTests(unittest.TestCase):
                     published = original_read(product=saved.product, record_id=saved.record_id)
                     self.assertEqual(published.release_issue_url, urls[0])
                     self.assertEqual(published.model_copy(update={"release_issue_url": ""}), saved)
-                    self.assertEqual(store.list_deployment_records(), ())
+                    self.assertEqual(store.list_deployment_records(instance_name="prod"), ())
                 finally:
                     store.close()
                     observer.dispose()
@@ -7515,7 +7515,7 @@ class RealPostgresStorageConcurrencyTests(unittest.TestCase):
                             )
                         finally:
                             event.remove(engine, "commit", commit)
-                self.assertEqual(store.list_deployment_records(), ())
+                self.assertEqual(store.list_deployment_records(instance_name="prod"), ())
             finally:
                 store.close()
 
@@ -16790,7 +16790,7 @@ class RealPostgresReleaseReviewHttpTests(release_review_http_tests._ReleaseRevie
             waiter_store.list_release_review_decision_records(product=saved.product)[0].record_id,
             saved.record_id,
         )
-        self.assertEqual(waiter_store.list_deployment_records(), ())
+        self.assertEqual(waiter_store.list_deployment_records(instance_name="prod"), ())
 
 
 class RealPostgresGenericSiblingOwnershipTests(

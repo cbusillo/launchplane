@@ -127,6 +127,7 @@ def admit_odoo_prod_promotion_run(
                 to_instance=request.to_instance,
                 request_id=request.request_id,
             ),
+            release_decision=release_decision,
         )
     )
     if inputs_result.input_status != "ready":
@@ -153,7 +154,7 @@ def admit_odoo_prod_promotion_run(
                 raise ValueError("continuation requires its exact persisted admitted cutover")
         current_decision = (
             release_decision
-            if continuation_plan is not None
+            if continuation_plan is not None or release_decision is not None
             else require_release_approval(
                 control_plane_root=control_plane_root,
                 record_store=record_store,

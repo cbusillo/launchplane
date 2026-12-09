@@ -57,12 +57,16 @@ from control_plane.workflows.production_backup_gate_operation_worker import (
 )
 from tests.test_client_release import ClientReleaseFixture, PRODUCT, CONTEXT, _backup_binding
 from tests.test_production_backup_provider import BackupHost, setup_memory_files
-from tests.test_release_review import HEAD
+from tests.test_release_review import BASE, HEAD
+from control_plane.contracts.odoo_prod_promotion_operation import (
+    OdooProdPromotionOperationRecord,
+)
+from control_plane.odoo_release_recovery import odoo_release_wrote_production
 from control_plane.release_review import build_release_review
 
 
 class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsyncioTestCase):
-    def setUp(self) -> None:
+    def setUp(self, *, queue_promotion: bool = True) -> None:
         super().setUp()
         setup_memory_files(self)
         baseline = self.store.read_deployment_record("deployment-prod-1")
@@ -76,8 +80,9 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         self.accepted = self.accept()
         (self.backup_id,) = self.advance()
         self.capture_backup()
-        (self.operation_id,) = self.advance()
-        self.original = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+        if queue_promotion:
+            (self.operation_id,) = self.advance()
+            self.original = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
         self.plan = OdooStableTargetReplacementPlan(
             plan_status="blocked",
             product=PRODUCT,
@@ -115,7 +120,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             )
         self.assertTrue(capture.terminal_write_committed)
 
-    def providers(self) -> ExitStack:
+    def providers(self, *, decision_inputs: bool = False) -> ExitStack:
         stack = ExitStack()
         for module in (
             "workflows.production_promotion_backup",
@@ -128,32 +133,41 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                 )
             )
         self.addCleanup(stack.close)
-        stack.enter_context(
-            patch(
-                "control_plane.release_review.current_release_review",
-                side_effect=lambda **kwargs: build_release_review(
-                    store=cast(Any, self.store),
-                    profile=kwargs["profile"],
-                    read=self.review_read,
-                ),
+        if decision_inputs:
+            stack.enter_context(
+                patch(
+                    "control_plane.release_review.launchplane_github_token",
+                    side_effect=AssertionError("An accepted release reads no GitHub"),
+                )
             )
-        )
-        stack.enter_context(
-            patch(
-                "control_plane.workflows.odoo_prod_promotion_run.resolve_odoo_prod_promotion_inputs",
-                side_effect=lambda **kwargs: self._admission(**kwargs).inputs_result.model_copy(
-                    update={
-                        "backup_record_id": "fixture-logical-backup",
-                        "source_git_ref": HEAD,
-                    }
-                ),
+        else:
+            stack.enter_context(
+                patch(
+                    "control_plane.release_review.current_release_review",
+                    side_effect=lambda **kwargs: build_release_review(
+                        store=cast(Any, self.store),
+                        profile=kwargs["profile"],
+                        read=self.review_read,
+                    ),
+                )
             )
-        )
+            stack.enter_context(
+                patch(
+                    "control_plane.workflows.odoo_prod_promotion_run.resolve_odoo_prod_promotion_inputs",
+                    side_effect=lambda **kwargs: self._admission(**kwargs).inputs_result.model_copy(
+                        update={
+                            "backup_record_id": "fixture-logical-backup",
+                            "source_git_ref": HEAD,
+                        }
+                    ),
+                )
+            )
 
-        def logical(**_kwargs: Any) -> OdooProdBackupGateResult:
+        def logical(**kwargs: Any) -> OdooProdBackupGateResult:
+            record_id = kwargs["request"].backup_record_id or "fixture-logical-backup"
             self.store.write_backup_gate_record(
                 BackupGateRecord(
-                    record_id="fixture-logical-backup",
+                    record_id=record_id,
                     context=CONTEXT,
                     instance="prod",
                     source=BACKUP_GATE_SOURCE,
@@ -165,7 +179,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             return OdooProdBackupGateResult(
                 context=CONTEXT,
                 instance="prod",
-                backup_record_id="fixture-logical-backup",
+                backup_record_id=record_id,
                 backup_status="pass",
             )
 
@@ -222,8 +236,8 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         with (
             self.providers(),
             patch(
-                "control_plane.workflows.odoo_prod_promotion.require_release_approval",
-                side_effect=click.ClickException("Reading this release's changes failed."),
+                "control_plane.workflows.odoo_prod_promotion.accepted_release_source",
+                side_effect=click.ClickException("A pre-result failure, as on 2026-12-08."),
             ),
         ):
             result = run_odoo_stable_operation_worker_once(
@@ -334,6 +348,147 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             health_status="pass",
         )
 
+    def move_testing_past_the_acceptance(self) -> None:
+        testing = self.store.read_release_tuple_record(context_name=CONTEXT, channel_name="testing")
+        self.store.write_release_tuple_record(
+            testing.model_copy(
+                update={"artifact_id": "artifact-prod", "repo_shas": {"example/site": BASE}}
+            )
+        )
+
+    def run_accepted_promotion(self) -> tuple[OdooProdPromotionOperationRecord, int]:
+        with (
+            self.providers(decision_inputs=True),
+            patch(
+                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
+                side_effect=self.deploy,
+            ) as dispatch,
+        ):
+            ran = run_odoo_stable_operation_worker_once(
+                record_store=self.store,
+                control_plane_root_path=self.root,
+                lease_owner="fixture-release",
+            )
+        self.assertTrue(ran.terminal_write_committed)
+        return (
+            self.store.read_odoo_prod_promotion_operation_record(self.operation_id),
+            dispatch.call_count,
+        )
+
+    def test_a_merge_after_acceptance_promotes_the_accepted_build_without_github(self) -> None:
+        from control_plane.workflows.odoo_prod_promotion_run import (
+            admit_odoo_prod_promotion_run,
+        )
+
+        self.setUp(queue_promotion=False)
+        self.ready_plan()
+        self.move_testing_past_the_acceptance()
+        with (
+            self.providers(decision_inputs=True),
+            patch(
+                "control_plane.client_release.admit_odoo_prod_promotion_run",
+                side_effect=admit_odoo_prod_promotion_run,
+            ),
+        ):
+            (self.operation_id,) = self.advance()
+        promoted, dispatched = self.run_accepted_promotion()
+        self.assertEqual(promoted.status, "pass", promoted.error_message)
+        self.assertEqual(dispatched, 1)
+        production = self.store.read_release_tuple_record(context_name=CONTEXT, channel_name="prod")
+        self.assertEqual(production.artifact_id, self.accepted.checklist.candidate.artifact_id)
+        self.assertEqual(production.repo_shas, {"tenant-example-site": HEAD})
+        self.assertEqual(production.promoted_from_channel, "testing")
+        self.assertEqual(
+            self.store.read_release_tuple_record(
+                context_name=CONTEXT, channel_name="testing"
+            ).artifact_id,
+            "artifact-prod",
+        )
+        run = read_client_release_run(
+            store=self.store,
+            profile=self.store.read_product_profile_record(PRODUCT),
+            decision=self.accepted,
+        )
+        assert run is not None
+        self.assertEqual(run.state, "passed")
+
+    def test_an_accepted_release_still_refuses_on_its_live_checks_before_any_effect(self) -> None:
+        from control_plane.contracts.odoo_instance_override_record import (
+            OdooInstanceOverrideRecord,
+        )
+        from tests.test_odoo_website_settings import intent
+
+        unqualified = self.store.read_deployment_record("deployment-testing-1")
+        changes: dict[str, Callable[[], object]] = {
+            "production": lambda: self.set_prod("artifact-other"),
+            "decision": lambda: self.store.write_release_review_decision_record(
+                self.accepted.model_copy(
+                    update={"record_id": "decision-newer", "decided_at": "2026-09-23T09:00:00Z"}
+                )
+            ),
+            "hold": lambda: self.switch("held"),
+            "settings": lambda: self.store.write_odoo_instance_override_record(
+                OdooInstanceOverrideRecord(
+                    context=CONTEXT,
+                    instance="prod",
+                    website_settings=intent().model_copy(update={"artifact_id": "artifact-prod"}),
+                    updated_at="2026-09-23T09:00:00Z",
+                )
+            ),
+            "qualification": lambda: self.store.write_deployment_record(
+                unqualified.model_copy(
+                    update={"deploy": unqualified.deploy.model_copy(update={"status": "fail"})}
+                )
+            ),
+            "later qualification": lambda: self.store.write_deployment_record(
+                unqualified.model_copy(
+                    update={
+                        "deploy": unqualified.deploy.model_copy(
+                            update={"finished_at": "2026-09-23T09:00:00Z"}
+                        )
+                    }
+                )
+            ),
+            "other commit": lambda: self.store.write_deployment_record(
+                unqualified.model_copy(update={"source_git_ref": "c" * 40})
+            ),
+            "repository": lambda: self.store.write_product_profile_record(
+                self.store.read_product_profile_record(PRODUCT).model_copy(
+                    update={"repository": "example/other-site"}
+                )
+            ),
+        }
+        for name, change in changes.items():
+            with self.subTest(change=name):
+                self.setUp()
+                self.ready_plan()
+                self.move_testing_past_the_acceptance()
+                unqualified = self.store.read_deployment_record("deployment-testing-1")
+                change()
+                refused, dispatched = self.run_accepted_promotion()
+                self.assertEqual(refused.status, "fail")
+                self.assertIn(
+                    {
+                        "production": "no longer covers",
+                        "decision": "no longer covers",
+                        "hold": "no longer covers",
+                        "settings": "no longer approved",
+                        "qualification": "no recorded testing qualification",
+                        "later qualification": "no recorded testing qualification",
+                        "other commit": "no recorded testing qualification",
+                        "repository": "no longer covers",
+                    }[name],
+                    refused.error_message,
+                )
+                self.assertEqual(dispatched, 0)
+                self.assertFalse(odoo_release_wrote_production(refused))
+                self.assertEqual(
+                    self.store.read_release_tuple_record(
+                        context_name=CONTEXT, channel_name="prod"
+                    ).artifact_id,
+                    "artifact-other" if name == "production" else "artifact-prod",
+                )
+
     async def test_proved_original_pre_dispatch_refusal_can_continue_the_same_acceptance(
         self,
     ) -> None:
@@ -419,6 +574,24 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.deliver_continued_promotion()
             replayed = await self.continuation(body)
             self.assertEqual(replayed.json()["status"], "replayed")
+
+    async def test_a_stopped_release_continues_its_accepted_build_after_testing_moved(
+        self,
+    ) -> None:
+        self.fail_before_result()
+        self.move_testing_past_the_acceptance()
+        with self.providers(decision_inputs=True):
+            body = await self.reviewed_body()
+            applied = await self.continuation(body)
+            self.assertEqual(applied.status_code, 200, applied.text)
+            self.assertEqual(applied.json()["status"], "queued")
+            self.deliver_continued_promotion()
+        self.assertEqual(
+            self.store.read_release_tuple_record(
+                context_name=CONTEXT, channel_name="prod"
+            ).artifact_id,
+            self.accepted.checklist.candidate.artifact_id,
+        )
 
     async def test_aged_out_backup_is_recaptured_before_the_original_promotion_continues(
         self,
@@ -599,9 +772,6 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                         update={"owner": profile.owner.model_copy(update={"github_id": "9002"})}
                     )
                 ),
-                "candidate": lambda: self.store.write_release_tuple_record(
-                    testing.model_copy(update={"artifact_id": "artifact-prod"})
-                ),
                 "production": lambda: self.set_prod("artifact-testing"),
                 "target": lambda: setattr(
                     self,
@@ -629,7 +799,6 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                     expected = {
                         "hold": "release_acceptance_no_longer_current",
                         "client": "release_acceptance_no_longer_current",
-                        "candidate": "backup_continuation_held",
                         "production": "backup_continuation_held",
                         "target": "odoo_current_target_or_plan_changed",
                         "readiness": "odoo_current_target_or_plan_changed",
@@ -1010,14 +1179,14 @@ class OdooAcceptedContinuationPostgresTests(OdooAcceptedContinuationTests):
 
         return self.enterContext(_head_postgres_database())
 
-    def setUp(self) -> None:
+    def setUp(self, *, queue_promotion: bool = True) -> None:
         from control_plane.contracts.authz_policy_record import (
             LaunchplaneAuthzPolicyRecord,
             authz_policy_sha256,
             build_authz_policy_record_id,
         )
 
-        super().setUp()
+        super().setUp(queue_promotion=queue_promotion)
         policy = LaunchplaneAuthzPolicy()
         digest = authz_policy_sha256(policy)
         self.store.seed_authz_policy_if_absent(

@@ -428,7 +428,7 @@ class SharedReleaseReviewTests(unittest.TestCase):
         self.assertTrue(self.review().approved)
         saved = self.store.list_release_review_decision_records(product=profile().product)[0]
         self.assertEqual(saved, record)
-        self.assertEqual(self.store.list_deployment_records(), ())
+        self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     def test_shared_engineering_notes_allow_release_and_empty_reasons_block(self) -> None:
         self.github.notes = "Nothing for the Client to test: Shared CI maintenance only."
@@ -935,7 +935,7 @@ class SharedReleaseReviewTests(unittest.TestCase):
                     )
                     self.store.write_release_review_decision_record(override)
                     self.assertTrue(self.review().approved)
-                    self.assertEqual(self.store.list_deployment_records(), ())
+                    self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     def test_historical_shared_override_does_not_approve_new_coverage(self) -> None:
         review = self.review()
