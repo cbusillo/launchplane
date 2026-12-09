@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
 from time import monotonic
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
 import click
 from pydantic import BaseModel, ConfigDict, Field
@@ -111,6 +111,8 @@ from control_plane.odoo_stable_lane import OdooStableLaneOperationConflictError
 from control_plane.release_review import (
     AcceptedReleaseRefused,
     ReleaseEvidenceUnavailable,
+    ReleaseReviewStore,
+    accepted_release_candidate,
     accepted_release_source,
     current_release_review,
     release_version,
@@ -693,16 +695,21 @@ def client_release_grant_allows(
     if covered is None:
         return False
     profile, decision = covered
-    if decision.release_start == "rollback" or profile.driver_id == "odoo":
-        # An Odoo decision carries its accepted build; testing may move on.
+    if decision.release_start == "rollback":
         return True
     try:
-        testing = recorded_generic_web_testing_version(
-            store=cast(PostgresRecordStore, store), profile=profile
+        # An Odoo decision carries its accepted build, so testing may move on; its
+        # identity, website settings included, must still be the accepted one.
+        candidate = (
+            accepted_release_candidate(cast(ReleaseReviewStore, store), profile, decision)[1]
+            if profile.driver_id == "odoo"
+            else recorded_generic_web_testing_version(
+                store=cast(ReleaseReviewStore, store), profile=profile
+            )
         )
     except (FileNotFoundError, ValueError):
         return False
-    return testing == decision.checklist.candidate
+    return candidate == decision.checklist.candidate
 
 
 def _generic_web_release_authority_allows(
@@ -1085,7 +1092,7 @@ def _release_run_blocked_reason(
     try:
         # An Odoo decision carries its accepted build; testing may move on.
         candidate = (
-            recorded_generic_web_testing_version(store=store, profile=profile)
+            recorded_generic_web_testing_version(store=cast(Any, store), profile=profile)
             if profile.driver_id == "generic-web" and _release_needs_testing(views)
             else None
         )
@@ -2210,16 +2217,10 @@ def _queue_rollback(
     checklist = decision.checklist
     try:
         production = release_version(store=store, profile=profile, instance="prod")
-        testing = (
-            release_version(store=store, profile=profile, instance="testing")
-            if profile.driver_id != "generic-web"
-            else None
-        )
     except (FileNotFoundError, ValueError) as error:
         raise ClientReleaseNotReady("release_record_missing") from error
-    if production.artifact_id != checklist.candidate.artifact_id or (
-        testing is not None and testing.artifact_id != checklist.candidate.artifact_id
-    ):
+    # The drill restores the checklist's production version; testing may move on.
+    if production.artifact_id != checklist.candidate.artifact_id:
         raise ClientReleaseNotReady("release_changed")
     target_artifact_id = checklist.production.artifact_id
     if profile.driver_id == "generic-web":

@@ -443,6 +443,23 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                     update={"deploy": unqualified.deploy.model_copy(update={"status": "fail"})}
                 )
             ),
+            "later qualification": lambda: self.store.write_deployment_record(
+                unqualified.model_copy(
+                    update={
+                        "deploy": unqualified.deploy.model_copy(
+                            update={"finished_at": "2026-09-23T09:00:00Z"}
+                        )
+                    }
+                )
+            ),
+            "other commit": lambda: self.store.write_deployment_record(
+                unqualified.model_copy(update={"source_git_ref": "c" * 40})
+            ),
+            "repository": lambda: self.store.write_product_profile_record(
+                self.store.read_product_profile_record(PRODUCT).model_copy(
+                    update={"repository": "example/other-site"}
+                )
+            ),
         }
         for name, change in changes.items():
             with self.subTest(change=name):
@@ -460,6 +477,9 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                         "hold": "no longer covers",
                         "settings": "no longer approved",
                         "qualification": "no recorded testing qualification",
+                        "later qualification": "no recorded testing qualification",
+                        "other commit": "no recorded testing qualification",
+                        "repository": "no longer approved",
                     }[name],
                     refused.error_message,
                 )

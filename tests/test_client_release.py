@@ -566,9 +566,15 @@ class ClientReleaseTests(ClientReleaseFixture):
                     }
                 )
             )
+            qualified = _deployment("deployment-testing-prod", settings.artifact_id)
             self.store.write_deployment_record(
-                _deployment("deployment-testing-prod", settings.artifact_id).model_copy(
-                    update={"instance": "testing"}
+                qualified.model_copy(
+                    update={
+                        "instance": "testing",
+                        "deploy": qualified.deploy.model_copy(
+                            update={"finished_at": "2026-09-23T00:00:00Z"}
+                        ),
+                    }
                 )
             )
         self.store.write_product_profile_record(website_profile())
@@ -1395,6 +1401,22 @@ class ClientReleaseTests(ClientReleaseFixture):
         )
         self.assertTrue(client_release_grant_allows(self.store, grant))
         self.store.write_release_tuple_record(testing)
+        # Website settings prepared for the accepted build after acceptance do stop it.
+        self.store.write_odoo_instance_override_record(
+            OdooInstanceOverrideRecord(
+                context=CONTEXT,
+                instance="prod",
+                website_settings=intent(),
+                updated_at="2026-09-23T00:00:00Z",
+            )
+        )
+        self.assertFalse(client_release_grant_allows(self.store, grant))
+        self.store.write_odoo_instance_override_record(
+            OdooInstanceOverrideRecord(
+                context=CONTEXT, instance="prod", updated_at="2026-09-23T00:00:01Z"
+            )
+        )
+        self.assertTrue(client_release_grant_allows(self.store, grant))
         self.store.write_product_profile_record(
             current.model_copy(update={"release_on_acceptance": "held"})
         )
@@ -1671,6 +1693,25 @@ class ClientReleaseTests(ClientReleaseFixture):
                     ).artifact_id,
                     accepted.checklist.candidate.artifact_id,
                 )
+
+    def test_the_drill_rollback_queues_after_testing_moves_on(self) -> None:
+        accepted, promotion = self.queued_promotion()
+        self.finish(promotion.operation_id)
+        self.set_prod(accepted.checklist.candidate.artifact_id)
+        self.store.write_deployment_record(
+            _deployment("promoted", accepted.checklist.candidate.artifact_id)
+        )
+        testing = self.store.read_release_tuple_record(context_name=CONTEXT, channel_name="testing")
+        self.store.write_release_tuple_record(
+            testing.model_copy(
+                update={"artifact_id": "artifact-prod", "repo_shas": {"example/site": BASE}}
+            )
+        )
+        (rollback_id,) = self.advance()
+        self.assertEqual(
+            self.store.read_odoo_prod_rollback_operation_record(rollback_id).target.artifact_id,
+            accepted.checklist.production.artifact_id,
+        )
 
     def test_source_read_outage_does_not_stop_accepted_promotion_or_queue_recovery(self) -> None:
         from control_plane.lane_movement import LaneMovementRefused

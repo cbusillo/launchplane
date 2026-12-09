@@ -1,6 +1,7 @@
 """Compile and evaluate release review from current Launchplane lane records."""
 
 import hashlib
+from datetime import datetime
 from contextlib import AbstractContextManager, ExitStack
 import json
 import logging
@@ -989,6 +990,17 @@ def require_release_approval(
     return review.latest_decision
 
 
+def accepted_release_candidate(
+    store: ReleaseReviewStore,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+) -> tuple[ArtifactIdentityManifest, ReleaseVersion]:
+    """The accepted Odoo build's release identity, recomputed from its manifest and
+    the current website-settings intent."""
+    artifact = store.read_artifact_manifest(decision.checklist.candidate.artifact_id)
+    return artifact, _odoo_release_version(store, profile, artifact, "testing")
+
+
 class AcceptedReleaseRefused(click.ClickException):
     """A saved Odoo release decision no longer admits its own build."""
 
@@ -1027,6 +1039,7 @@ def accepted_release_source(
     if (
         profile.driver_id != "odoo"
         or decision.product != profile.product
+        or checklist.repository != profile.repository
         or checklist.owner_github_id != profile.owner.github_id
         or checklist_digest(checklist) != decision.checklist_digest
         or decision.decision not in ("accepted", "temporary_hotfix", "overridden")
@@ -1042,9 +1055,9 @@ def accepted_release_source(
         if lane is None or prod_lane is None:
             raise ReleaseEvidenceUnavailable("testing_lane_missing")
         production = release_version(store=store, profile=profile, instance="prod")
-        artifact = store.read_artifact_manifest(checklist.candidate.artifact_id)
-        candidate = _odoo_release_version(store, profile, artifact, "testing")
-        qualified = next(
+        artifact, candidate = accepted_release_candidate(store, profile, decision)
+        decided_at = datetime.fromisoformat(decision.decided_at)
+        qualified: DeploymentRecord | None = next(
             (
                 record
                 for record in cast(Any, store).list_deployment_records(
@@ -1055,6 +1068,13 @@ def accepted_release_source(
                 if deployment_record_passed(record)
                 and record.artifact_identity is not None
                 and record.artifact_identity.artifact_id == artifact.artifact_id
+                # A recorded commit must be the accepted one; the manifest binds the rest.
+                and (
+                    not re.fullmatch(r"[0-9a-fA-F]{7,40}", record.source_git_ref)
+                    or artifact.source_commit.startswith(record.source_git_ref)
+                )
+                and record.deploy.finished_at
+                and datetime.fromisoformat(record.deploy.finished_at) <= decided_at
             ),
             None,
         )
@@ -1064,19 +1084,20 @@ def accepted_release_source(
         raise AcceptedReleaseRefused("release_changed")
     if qualified is None:
         raise AcceptedReleaseRefused("release_record_missing")
-    reader = getattr(store, "read_odoo_instance_override_record", None)
-    if callable(reader):
-        try:
-            intent = reader(context_name=prod_lane.context, instance_name="prod")
-        except FileNotFoundError:
-            intent = None
-        if intent is not None and (
-            not intent.last_apply.website_settings_verified
-            and (intent.website_settings or intent.last_apply.website_settings)
-            or intent.website_settings is not None
-            and intent.website_settings.artifact_id != artifact.artifact_id
-        ):
-            raise AcceptedReleaseRefused("release_not_accepted")
+    intent: OdooInstanceOverrideRecord | None
+    try:
+        intent = cast(Any, store).read_odoo_instance_override_record(
+            context_name=prod_lane.context, instance_name="prod"
+        )
+    except FileNotFoundError:
+        intent = None
+    if intent is not None and (
+        not intent.last_apply.website_settings_verified
+        and (intent.website_settings or intent.last_apply.website_settings)
+        or intent.website_settings is not None
+        and intent.website_settings.artifact_id != artifact.artifact_id
+    ):
+        raise AcceptedReleaseRefused("release_not_accepted")
     if checklist.website_settings is not None and not matches_production_origin(
         store, prod_lane, checklist.website_settings
     ):
