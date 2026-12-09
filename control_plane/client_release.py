@@ -119,6 +119,7 @@ from control_plane.release_review import (
     recorded_generic_web_testing_version,
 )
 from control_plane.release_review_record import publish_release_decision
+from control_plane.artifact_release_inputs import repository_key
 from control_plane.generic_web_promotion_http import (
     GENERIC_WEB_PROD_PROMOTION_ROUTE,
     GenericWebProdPromotionEnvelope,
@@ -710,7 +711,8 @@ def client_release_grant_allows(
     except (FileNotFoundError, ValueError):
         return False
     return candidate == decision.checklist.candidate and (
-        profile.driver_id != "odoo" or decision.checklist.repository == profile.repository
+        profile.driver_id != "odoo"
+        or repository_key(decision.checklist.repository) == repository_key(profile.repository)
     )
 
 

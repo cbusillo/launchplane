@@ -1048,7 +1048,7 @@ def accepted_release_source(
     if (
         profile.driver_id != "odoo"
         or decision.product != profile.product
-        or checklist.repository != profile.repository
+        or repository_key(checklist.repository) != repository_key(profile.repository)
         or checklist.owner_github_id != profile.owner.github_id
         or checklist_digest(checklist) != decision.checklist_digest
         or decision.decision not in ("accepted", "temporary_hotfix", "overridden")

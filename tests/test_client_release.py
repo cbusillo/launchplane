@@ -1438,7 +1438,11 @@ class ClientReleaseTests(ClientReleaseFixture):
             )
         )
         self.assertTrue(client_release_grant_allows(self.store, grant))
-        # So does a product moved to another repository.
+        # A case-only rename is the same repository; a product moved elsewhere is not.
+        self.store.write_product_profile_record(
+            current.model_copy(update={"repository": current.repository.upper()})
+        )
+        self.assertTrue(client_release_grant_allows(self.store, grant))
         self.store.write_product_profile_record(
             current.model_copy(update={"repository": "example/other-site"})
         )
