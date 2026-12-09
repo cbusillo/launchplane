@@ -37,6 +37,7 @@ from control_plane.odoo_business_hours import BusinessHoursHeld, require_release
 from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.workflows.production_backup_gate import resolve_production_backup_binding
 from control_plane.workflows.production_promotion_backup import (
+    BackupCaptureNotAdmissible,
     ProductionBackupNotAdmissible,
     promotion_is_temporary_admission_refusal,
     require_production_promotion_backup,
@@ -220,7 +221,7 @@ def require_continuable_backup(
     )
     profile = store.read_product_profile_record(operation.product)
     if (
-        profile.driver_id != "generic-web"
+        profile.driver_id not in {"generic-web", "odoo"}
         or _covering_decision(store, operation.product, decision_record_id=decision.record_id)
         is None
         or not client_release_grant_allows(store, authorization)
@@ -245,15 +246,28 @@ def require_continuable_backup(
     if index is None:
         raise BackupContinuationRefused("backup_continuation_scope_invalid")
     views = read_client_release_step_views(store=store, profile=profile, decision=decision)
-    if any(view.status != "not_started" for view in views[index + 1 :]):
+    later = views[index + 1 :]
+    excluded_promotion_id: str = ""
+    native_context: dict[str, Any] = {}
+    if profile.driver_id == "odoo":
+        if later and later[0].status != "not_started":
+            from control_plane.client_release_odoo_continuation import require_pre_effect_original
+
+            original, promotion = require_pre_effect_original(store, profile, decision)
+            if original.operation_id != later[0].operation_id:
+                raise BackupContinuationRefused("later_release_step_already_started")
+            excluded_promotion_id = promotion.record_id if promotion is not None else ""
+            later = later[1:]
+    if any(view.status != "not_started" for view in later):
         raise BackupContinuationRefused("later_release_step_already_started")
-    excluded_promotion_id, native_context = native_backup_continuation_context(
-        store,
-        profile,
-        decision,
-        ClientReleaseStep("promote", steps[index].attempt),
-        operation.backup_record_id,
-    )
+    if profile.driver_id == "generic-web":
+        excluded_promotion_id, native_context = native_backup_continuation_context(
+            store,
+            profile,
+            decision,
+            ClientReleaseStep("promote", steps[index].attempt),
+            operation.backup_record_id,
+        )
     promotions = store.list_promotion_records(
         context_name=operation.context, to_instance_name=operation.instance
     )
@@ -285,11 +299,46 @@ def require_continuable_backup(
             backup_record_id=operation.backup_record_id,
             active_promotion_record_id=excluded_promotion_id,
         )
-    except ProductionBackupNotAdmissible as error:
+    except (ProductionBackupNotAdmissible, BackupCaptureNotAdmissible) as error:
         if error.reason in {"expired", "superseded"}:
             return native_context
         raise BackupContinuationRefused("backup_capture_not_renewable") from error
     raise BackupContinuationRefused("backup_capture_still_admissible")
+
+
+def resumed_backup_operation(
+    operation: VeriReelProdBackupGateOperationRecord,
+    backup: BackupGateRecord,
+    digest: str,
+    review: BackupContinuationReview,
+    actor: str,
+    trace_id: str,
+) -> VeriReelProdBackupGateOperationRecord:
+    now = utc_now_timestamp()
+    return operation.model_copy(
+        update={
+            "previous_attempt": operation,
+            "previous_backup": backup,
+            "continuation_digest": digest,
+            "continuation_reason": review.reason,
+            "continuation_actor": actor,
+            "continued_at": now,
+            "status": "pending",
+            "phase": "created",
+            "updated_at": now,
+            "started_at": "",
+            "finished_at": "",
+            "lease_owner": "",
+            "lease_expires_at": "",
+            "heartbeat_at": "",
+            "error_code": "",
+            "error_message": "",
+            "progress_evidence": {},
+            "result": None,
+            "attempt": 0,
+            "runner_trace_id": trace_id,
+        }
+    )
 
 
 def _has_continuation_receipt(
@@ -432,31 +481,7 @@ def continue_release_backup(
     if review.apply:
         if review.expected_digest != digest:
             raise BackupContinuationRefused("backup_continuation_review_changed")
-        now = utc_now_timestamp()
-        resumed = operation.model_copy(
-            update={
-                "previous_attempt": operation,
-                "previous_backup": backup,
-                "continuation_digest": digest,
-                "continuation_reason": review.reason,
-                "continuation_actor": actor,
-                "continued_at": now,
-                "status": "pending",
-                "phase": "created",
-                "updated_at": now,
-                "started_at": "",
-                "finished_at": "",
-                "lease_owner": "",
-                "lease_expires_at": "",
-                "heartbeat_at": "",
-                "error_code": "",
-                "error_message": "",
-                "progress_evidence": {},
-                "result": None,
-                "attempt": 0,
-                "runner_trace_id": trace_id,
-            }
-        )
+        resumed = resumed_backup_operation(operation, backup, digest, review, actor, trace_id)
         if not store.continue_precapture_backup_operation(
             expected=operation,
             resumed=resumed,

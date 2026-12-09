@@ -20,6 +20,12 @@ from control_plane.client_release_backup_continuation import (
     BackupContinuationResult,
     BackupContinuationReview,
     _has_continuation_receipt,
+    require_continuable_backup,
+    resumed_backup_operation,
+)
+from control_plane.contracts.backup_gate_record import BackupGateRecord
+from control_plane.contracts.verireel_prod_backup_gate_operation import (
+    VeriReelProdBackupGateOperationRecord,
 )
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
 from control_plane.contracts.odoo_prod_promotion_operation import (
@@ -42,7 +48,7 @@ from control_plane.odoo_release_recovery import (
     odoo_release_wrote_production,
     require_odoo_release_recovery_pin,
 )
-from control_plane.service_deploy_drain import read_status
+from control_plane.service_deploy_drain import admission_paused_in, read_status
 from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.workflows.odoo_prod_backup_gate import BACKUP_GATE_SOURCE
 from control_plane.workflows.odoo_prod_promotion_run import admit_odoo_prod_promotion_run
@@ -52,9 +58,16 @@ from control_plane.workflows.odoo_stable_target_replacement import (
 )
 from control_plane.workflows.production_promotion_backup import (
     ODOO_PROMOTION_BACKUP_ACTION,
+    BackupCaptureNotAdmissible,
     require_production_promotion_backup,
 )
 from control_plane.workflows.ship import utc_now_timestamp
+
+
+@dataclass(frozen=True)
+class OdooContinuationObservation:
+    plan: OdooStableTargetReplacementPlan
+    baseline: DeploymentRecord
 
 
 @dataclass(frozen=True)
@@ -62,6 +75,9 @@ class OdooContinuationEvidence:
     operation: OdooProdPromotionOperationRecord
     promotion: PromotionRecord | None
     digest: str
+    observation: OdooContinuationObservation | None = None
+    recapture: VeriReelProdBackupGateOperationRecord | None = None
+    recapture_backup: BackupGateRecord | None = None
 
 
 def require_pre_effect_original(
@@ -256,38 +272,57 @@ def qualify_odoo_continuation(
     decision_record_id: str,
     review: BackupContinuationReview,
     actor: str,
+    *,
+    observed: OdooContinuationObservation | None = None,
+    session: object | None = None,
 ) -> OdooContinuationEvidence:
     covered = _covering_decision(store, product, decision_record_id=decision_record_id)
     if covered is None:
         raise BackupContinuationRefused("release_acceptance_no_longer_current")
     profile, decision = covered
-    if read_status(store).get("admission_paused"):
+    if (
+        admission_paused_in(store, session)
+        if session is not None
+        else read_status(store).get("admission_paused")
+    ):
         raise BackupContinuationRefused("service_deploy_draining")
-    _require_current_release(store, root, profile, decision)
-    require_release_window(store=store, profile=profile, decision=decision, control_plane_root=root)
+    if observed is None:
+        _require_current_release(store, root, profile, decision)
+        require_release_window(
+            store=store, profile=profile, decision=decision, control_plane_root=root
+        )
     operation, promotion = require_pre_effect_original(store, profile, decision)
     promotion_record_id = promotion.record_id if promotion is not None else ""
-    backup = require_production_promotion_backup(
-        record_store=store,
-        product=product,
-        context=operation.context,
-        instance="prod",
-        promotion_action=ODOO_PROMOTION_BACKUP_ACTION,
-        backup_record_id=operation.request.infrastructure_backup_record_id,
-        active_promotion_record_id=promotion_record_id,
-    )
-    admission = admit_odoo_prod_promotion_run(
-        control_plane_root=root,
-        record_store=store,
-        request=operation.request,
-        active_promotion_record_id=promotion_record_id,
-    )
-    if (
-        admission.blocked_reason
-        or admission.inputs_result.artifact_id != operation.request.expected_artifact_id
-    ):
-        raise ClientReleaseNotReady("promotion_not_ready")
-    plan, baseline = qualified_current_odoo_target(store, root, operation, decision)
+    try:
+        backup = require_production_promotion_backup(
+            record_store=store,
+            product=product,
+            context=operation.context,
+            instance="prod",
+            promotion_action=ODOO_PROMOTION_BACKUP_ACTION,
+            backup_record_id=operation.request.infrastructure_backup_record_id,
+            active_promotion_record_id=promotion_record_id,
+        )
+    except BackupCaptureNotAdmissible as error:
+        if error.reason not in {"expired", "superseded"}:
+            raise
+        return _recapture_evidence(store, profile, decision, operation, promotion, review, actor)
+    if observed is None:
+        admission = admit_odoo_prod_promotion_run(
+            control_plane_root=root,
+            record_store=store,
+            request=operation.request,
+            active_promotion_record_id=promotion_record_id,
+        )
+        if (
+            admission.blocked_reason
+            or admission.inputs_result.artifact_id != operation.request.expected_artifact_id
+        ):
+            raise ClientReleaseNotReady("promotion_not_ready")
+        observed = OdooContinuationObservation(
+            *qualified_current_odoo_target(store, root, operation, decision)
+        )
+    plan, baseline = observed.plan, observed.baseline
     digest = nonvalidating_compact_sorted_json_sha256(
         {
             "operation": operation.model_dump(mode="json"),
@@ -305,7 +340,45 @@ def qualify_odoo_continuation(
             "reason": review.reason,
         }
     )
-    return OdooContinuationEvidence(operation, promotion, digest)
+    return OdooContinuationEvidence(operation, promotion, digest, observed)
+
+
+def _recapture_evidence(
+    store: PostgresRecordStore,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+    operation: OdooProdPromotionOperationRecord,
+    promotion: PromotionRecord | None,
+    review: BackupContinuationReview,
+    actor: str,
+) -> OdooContinuationEvidence:
+    steps = client_release_steps(decision.release_start)
+    index = next(
+        index
+        for index, step in enumerate(steps)
+        if client_release_step_operation_id(profile=profile, decision=decision, step=step)
+        == operation.operation_id
+    )
+    backup_operation = store.read_verireel_prod_backup_gate_operation_record(
+        client_release_step_operation_id(profile=profile, decision=decision, step=steps[index - 1])
+    )
+    backup = store.read_backup_gate_record(backup_operation.backup_record_id)
+    require_continuable_backup(store, backup_operation, backup)
+    digest = nonvalidating_compact_sorted_json_sha256(
+        {
+            "operation": operation.model_dump(mode="json"),
+            "promotion": promotion.model_dump(mode="json") if promotion is not None else None,
+            "profile": profile.model_dump(mode="json"),
+            "decision": decision.model_dump(mode="json"),
+            "recapture": backup_operation.model_dump(mode="json"),
+            "recapture_backup": backup.model_dump(mode="json"),
+            "actor": actor,
+            "reason": review.reason,
+        }
+    )
+    return OdooContinuationEvidence(
+        operation, promotion, digest, recapture=backup_operation, recapture_backup=backup
+    )
 
 
 def qualified_current_odoo_target(
@@ -381,9 +454,15 @@ def continue_release_odoo_promotion(
     actor: str,
     trace_id: str,
 ) -> BackupContinuationResult:
-    for operation in store.list_odoo_prod_promotion_operation_records(product=product):
+    receipts: list[OdooProdPromotionOperationRecord | VeriReelProdBackupGateOperationRecord] = [
+        *store.list_odoo_prod_promotion_operation_records(product=product),
+        *store.list_verireel_prod_backup_gate_operation_records(),
+    ]
+    for operation in receipts:
+        authorization = operation.authorization
         if (
-            operation.authorization.release_decision_record_id == decision_record_id
+            authorization is not None
+            and authorization.release_decision_record_id == decision_record_id
             and _has_continuation_receipt(operation, review, actor)
         ):
             return BackupContinuationResult(
@@ -394,55 +473,126 @@ def continue_release_odoo_promotion(
                 status="replayed",
             )
     evidence = qualify_odoo_continuation(store, root, product, decision_record_id, review, actor)
+    operation_id = (evidence.recapture or evidence.operation).operation_id
     if review.apply:
         if review.expected_digest != evidence.digest:
             raise BackupContinuationRefused("backup_continuation_review_changed")
-        now = utc_now_timestamp()
-        operation = evidence.operation
-        resumed = operation.model_copy(
-            update={
-                "previous_attempt": operation,
-                "previous_promotion": evidence.promotion,
-                "continuation_digest": evidence.digest,
-                "continuation_actor": actor,
-                "continuation_reason": review.reason,
-                "continued_at": now,
-                "status": "pending",
-                "phase": "created",
-                "updated_at": now,
-                "started_at": "",
-                "finished_at": "",
-                "lease_owner": "",
-                "lease_expires_at": "",
-                "heartbeat_at": "",
-                "result": None,
-                "error_code": "",
-                "error_message": "",
-                "checkpoints": (operation.checkpoints[0],),
-            }
-        )
-        resumed = OdooProdPromotionOperationRecord.model_validate(resumed.model_dump(mode="json"))
-        if not store.continue_pre_effect_odoo_promotion_operation(
-            expected=evidence.operation,
-            resumed=resumed,
-            root=root,
-            review=review,
-            actor=actor,
-        ):
-            current = store.read_odoo_prod_promotion_operation_record(operation.operation_id)
-            if not _has_continuation_receipt(current, review, actor):
+        if evidence.recapture is not None and evidence.recapture_backup is not None:
+            continued = store.continue_precapture_backup_operation(
+                expected=evidence.recapture,
+                resumed=resumed_backup_operation(
+                    evidence.recapture,
+                    evidence.recapture_backup,
+                    evidence.digest,
+                    review,
+                    actor,
+                    trace_id,
+                ),
+                expected_backup=evidence.recapture_backup,
+                expected_native_context={},
+            )
+            current_receipt: (
+                OdooProdPromotionOperationRecord | VeriReelProdBackupGateOperationRecord
+            ) = store.read_verireel_prod_backup_gate_operation_record(operation_id)
+        else:
+            continued = _continue_promotion(store, root, evidence, review, actor)
+            current_receipt = store.read_odoo_prod_promotion_operation_record(operation_id)
+        if not continued:
+            if not _has_continuation_receipt(current_receipt, review, actor):
                 raise BackupContinuationRefused("backup_continuation_review_changed")
             return BackupContinuationResult(
                 trace_id=trace_id,
                 decision_record_id=decision_record_id,
-                operation_id=operation.operation_id,
+                operation_id=operation_id,
                 review_digest=evidence.digest,
                 status="replayed",
             )
     return BackupContinuationResult(
         trace_id=trace_id,
         decision_record_id=decision_record_id,
-        operation_id=evidence.operation.operation_id,
+        operation_id=operation_id,
         review_digest=evidence.digest,
         status="queued" if review.apply else "ready",
     )
+
+
+def _continue_promotion(
+    store: PostgresRecordStore,
+    root: Path,
+    evidence: OdooContinuationEvidence,
+    review: BackupContinuationReview,
+    actor: str,
+) -> bool:
+    now = utc_now_timestamp()
+    operation = evidence.operation
+    resumed = operation.model_copy(
+        update={
+            "previous_attempt": operation,
+            "previous_promotion": evidence.promotion,
+            "continuation_digest": evidence.digest,
+            "continuation_actor": actor,
+            "continuation_reason": review.reason,
+            "continued_at": now,
+            "status": "pending",
+            "phase": "created",
+            "updated_at": now,
+            "started_at": "",
+            "finished_at": "",
+            "lease_owner": "",
+            "lease_expires_at": "",
+            "heartbeat_at": "",
+            "result": None,
+            "error_code": "",
+            "error_message": "",
+            "checkpoints": (operation.checkpoints[0],),
+        }
+    )
+    return store.continue_pre_effect_odoo_promotion_operation(
+        expected=operation,
+        resumed=OdooProdPromotionOperationRecord.model_validate(resumed.model_dump(mode="json")),
+        root=root,
+        review=review,
+        actor=actor,
+        observed=evidence.observation,
+    )
+
+
+def resume_recaptured_odoo_promotion(
+    store: PostgresRecordStore,
+    root: Path,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+    backup_operation: object,
+) -> str:
+    if (
+        not isinstance(backup_operation, VeriReelProdBackupGateOperationRecord)
+        or backup_operation.previous_attempt is None
+        or not backup_operation.continuation_digest
+        or backup_operation.status != "pass"
+    ):
+        return ""
+    try:
+        original, _promotion = require_pre_effect_original(store, profile, decision)
+    except BackupContinuationRefused:
+        return ""
+    archived = backup_operation.previous_attempt
+    if (
+        not original.finished_at
+        or not archived.finished_at
+        or (archived.finished_at > original.finished_at)
+    ):
+        return ""
+    review = BackupContinuationReview(reason=backup_operation.continuation_reason)
+    actor = backup_operation.continuation_actor
+    try:
+        evidence = qualify_odoo_continuation(
+            store, root, profile.product, decision.record_id, review, actor
+        )
+        if evidence.recapture is not None:
+            return ""
+        applied = review.model_copy(update={"apply": True, "expected_digest": evidence.digest})
+        if not _continue_promotion(store, root, evidence, applied, actor):
+            return ""
+    except BackupContinuationRefused as error:
+        raise ClientReleaseNotReady(error.code) from error
+    return original.operation_id

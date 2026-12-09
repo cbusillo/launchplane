@@ -4,6 +4,8 @@ from typing import Any, cast
 from datetime import UTC, datetime
 from collections.abc import Callable
 from fastapi import FastAPI
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 from httpx2 import Response
 from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.contracts.odoo_prod_promotion_operation import OdooProdPromotionCheckpoint
@@ -22,6 +24,9 @@ from control_plane.contracts.odoo_stable_target_replacement import (
 from control_plane.service_deploy_drain import prepare as prepare_drain
 from tests.test_client_release import _deployment
 from tests.test_release_review import decision
+import asyncio
+import os
+import threading
 import unittest
 
 import click
@@ -70,6 +75,26 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         self.switch("promote")
         self.accepted = self.accept()
         (self.backup_id,) = self.advance()
+        self.capture_backup()
+        (self.operation_id,) = self.advance()
+        self.original = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+        self.plan = OdooStableTargetReplacementPlan(
+            plan_status="blocked",
+            product=PRODUCT,
+            context=CONTEXT,
+            instance="prod",
+            strategy="recreate-in-place",
+            target_record_found=True,
+            target_id_record_found=True,
+            inventory_found=True,
+            expected_next_target_name="example-prod",
+            expected_artifact_id="artifact-testing",
+            blockers=("Provider-only fixture setting is not recorded.",),
+            blocker_codes=("provider_keys_unrecorded",),
+            blocker_keys={"provider_keys_unrecorded": ("EXAMPLE_SETTING",)},
+        )
+
+    def capture_backup(self) -> None:
         with (
             patch(
                 "control_plane.workflows.production_backup_gate.resolve_guest_capture_values",
@@ -89,32 +114,19 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                 lease_owner="fixture-backup",
             )
         self.assertTrue(capture.terminal_write_committed)
-        (self.operation_id,) = self.advance()
-        self.original = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
-        self.plan = OdooStableTargetReplacementPlan(
-            plan_status="blocked",
-            product=PRODUCT,
-            context=CONTEXT,
-            instance="prod",
-            strategy="recreate-in-place",
-            target_record_found=True,
-            target_id_record_found=True,
-            inventory_found=True,
-            expected_next_target_name="example-prod",
-            expected_artifact_id="artifact-testing",
-            blockers=("Provider-only fixture setting is not recorded.",),
-            blocker_codes=("provider_keys_unrecorded",),
-            blocker_keys={"provider_keys_unrecorded": ("EXAMPLE_SETTING",)},
-        )
 
     def providers(self) -> ExitStack:
         stack = ExitStack()
-        stack.enter_context(
-            patch(
-                "control_plane.workflows.production_promotion_backup.resolve_production_backup_binding",
-                side_effect=_backup_binding,
+        for module in (
+            "workflows.production_promotion_backup",
+            "client_release_backup_continuation",
+        ):
+            stack.enter_context(
+                patch(
+                    f"control_plane.{module}.resolve_production_backup_binding",
+                    side_effect=_backup_binding,
+                )
             )
-        )
         self.addCleanup(stack.close)
         stack.enter_context(
             patch(
@@ -405,6 +417,111 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             replayed = await self.continuation(body)
             self.assertEqual(replayed.json()["status"], "replayed")
 
+    async def test_aged_out_backup_is_recaptured_before_the_original_promotion_continues(
+        self,
+    ) -> None:
+        from tests.test_generic_web_client_release import expired_backup_clock
+
+        self.fail_before_result()
+        with self.providers():
+            self.ready_plan()
+            body: dict[str, object] = {"reason": "Fictional backup aged out"}
+            with expired_backup_clock(self.store, self.backup_id):
+                reviewed = await self.continuation(body)
+                self.assertEqual(reviewed.status_code, 200, reviewed.text)
+                self.assertEqual(reviewed.json()["operation_id"], self.backup_id)
+                body = {**body, "apply": True, "expected_digest": reviewed.json()["review_digest"]}
+                applied = await self.continuation(body)
+                self.assertEqual(applied.json()["status"], "queued", applied.text)
+            self.assertEqual(
+                self.store.read_verireel_prod_backup_gate_operation_record(self.backup_id).status,
+                "pending",
+            )
+            self.assertEqual(
+                self.store.read_odoo_prod_promotion_operation_record(self.operation_id), self.failed
+            )
+            self.capture_backup()
+            self.assertEqual(self.advance(), (self.operation_id,))
+            pending = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+            self.assertEqual(pending.status, "pending")
+            self.assertEqual(pending.previous_attempt, self.failed)
+            self.assertEqual(pending.authorization, self.original.authorization)
+            with patch(
+                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
+                side_effect=self.deploy,
+            ) as dispatch:
+                progressed = run_odoo_stable_operation_worker_once(
+                    record_store=self.store,
+                    control_plane_root_path=self.root,
+                    lease_owner="fixture-continuation",
+                )
+                self.assertTrue(progressed.terminal_write_committed)
+                self.assertEqual(dispatch.call_count, 1)
+            completed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+            self.assertEqual(completed.status, "pass", completed.error_message)
+            run = read_client_release_run(
+                store=self.store,
+                profile=self.store.read_product_profile_record(PRODUCT),
+                decision=self.accepted,
+            )
+            assert run is not None
+            self.assertEqual(run.state, "passed")
+            replayed = await self.continuation(body)
+            self.assertEqual(replayed.json()["status"], "replayed")
+
+    async def test_apply_makes_no_live_or_second_connection_reads_under_its_locks(self) -> None:
+        self.fail_before_result()
+        held = False
+        under_locks: list[str] = []
+        store = self.store
+        lock = store._lock_product_authority_bundle_write
+        continue_locked = store.continue_pre_effect_odoo_promotion_operation
+
+        def locking(session: Any) -> None:
+            nonlocal held
+            held = True
+            lock(session)
+
+        def continuing(**kwargs: Any) -> bool:
+            nonlocal held
+            try:
+                return continue_locked(**kwargs)
+            finally:
+                held = False
+
+        def watched(name: str) -> Callable[..., Any]:
+            real = getattr(client_release_odoo_continuation, name)
+
+            def call(*args: Any, **kwargs: Any) -> Any:
+                if held:
+                    under_locks.append(name)
+                return real(*args, **kwargs)
+
+            return call
+
+        with self.providers():
+            body = await self.reviewed_body()
+            with ExitStack() as stack:
+                stack.enter_context(
+                    patch.object(store, "_lock_product_authority_bundle_write", locking)
+                )
+                stack.enter_context(
+                    patch.object(store, "continue_pre_effect_odoo_promotion_operation", continuing)
+                )
+                for name in (
+                    "read_status",
+                    "_require_current_release",
+                    "require_release_window",
+                    "admit_odoo_prod_promotion_run",
+                    "qualified_current_odoo_target",
+                ):
+                    stack.enter_context(
+                        patch.object(client_release_odoo_continuation, name, watched(name))
+                    )
+                applied = await self.continuation(body)
+        self.assertEqual(applied.json()["status"], "queued", applied.text)
+        self.assertEqual(under_locks, [])
+
     async def test_stop_before_result_with_any_possible_effect_still_refuses(self) -> None:
         self.fail_before_result()
         with self.providers():
@@ -693,7 +810,9 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                 self.store.read_odoo_prod_promotion_operation_record(self.operation_id), self.failed
             )
 
-    async def test_expired_changed_or_consumed_backup_never_resumes(self) -> None:
+    async def test_changed_or_consumed_backup_never_resumes_but_an_aged_out_one_recaptures(
+        self,
+    ) -> None:
         from tests.test_generic_web_client_release import expired_backup_clock
 
         self.refuse_original()
@@ -704,8 +823,8 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         with self.providers():
             body = await self.reviewed_body()
             with expired_backup_clock(self.store, self.backup_id):
-                refused = await self.continuation({"reason": body["reason"]})
-                self.assertEqual(refused.status_code, 409, refused.text)
+                recapture = await self.continuation({"reason": body["reason"]})
+                self.assertEqual(recapture.json()["operation_id"], self.backup_id, recapture.text)
             for record in (
                 logical.model_copy(update={"status": "fail"}),
                 backup.model_copy(
@@ -873,4 +992,64 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             client_release_odoo_continuation.continuation_left_capture_unused(
                 self.store, self.promotion
             )
+        )
+
+
+@unittest.skipUnless(
+    os.environ.get("LAUNCHPLANE_TEST_POSTGRES_URL"), "Real PostgreSQL test URL is required"
+)
+class OdooAcceptedContinuationPostgresTests(OdooAcceptedContinuationTests):
+    def database_url(self) -> str:
+        from tests.test_postgres_integration import _head_postgres_database
+
+        return self.enterContext(_head_postgres_database())
+
+    def setUp(self) -> None:
+        from control_plane.contracts.authz_policy_record import (
+            LaunchplaneAuthzPolicyRecord,
+            authz_policy_sha256,
+            build_authz_policy_record_id,
+        )
+
+        super().setUp()
+        policy = LaunchplaneAuthzPolicy()
+        digest = authz_policy_sha256(policy)
+        self.store.seed_authz_policy_if_absent(
+            LaunchplaneAuthzPolicyRecord(
+                record_id=build_authz_policy_record_id(revision=1, policy_sha256=digest),
+                source="test:odoo-continuation",
+                updated_at="2026-09-23T00:00:00Z",
+                policy_sha256=digest,
+                policy=policy,
+            )
+        )
+
+    async def test_apply_refuses_busy_instead_of_waiting_on_a_held_lane(self) -> None:
+        self.fail_before_result()
+        with self.providers():
+            body = await self.reviewed_body()
+            engine = create_engine(self.store.database_url)
+            self.addCleanup(engine.dispose)
+            holder = Session(engine)
+            self.addCleanup(holder.close)
+            PostgresRecordStore._lock_odoo_stable_lane(
+                holder, product=PRODUCT, context=CONTEXT, instance="prod"
+            )
+            responses: list[Response] = []
+            with self.assertLogs(level="WARNING") as logs:
+                caller = threading.Thread(
+                    target=lambda: responses.append(asyncio.run(self.continuation(body))),
+                    daemon=True,
+                )
+                caller.start()
+                caller.join(timeout=60)
+            holder.rollback()
+            caller.join(timeout=60)
+        self.assertEqual(len(responses), 1, "the apply waited on the held lane")
+        applied = responses[0]
+        self.assertEqual(applied.status_code, 409, applied.text)
+        self.assertEqual(applied.json()["error"]["code"], "backup_continuation_busy")
+        self.assertTrue(any("continuation_lock_timeout" in line for line in logs.output))
+        self.assertEqual(
+            self.store.read_odoo_prod_promotion_operation_record(self.operation_id), self.failed
         )

@@ -1844,6 +1844,19 @@ def _advance(
                 allow_mutation=not admission_paused,
                 backoff=backoff,
             )
+        if (
+            status == "fail"
+            and step.kind == "promote"
+            and profile.driver_id == "odoo"
+            and not admission_paused
+        ):
+            from control_plane.client_release_odoo_continuation import (
+                resume_recaptured_odoo_promotion,
+            )
+
+            return resume_recaptured_odoo_promotion(
+                store, control_plane_root, profile, decision, previous
+            )
         if status != "not_started":
             return ""
         if admission_paused:

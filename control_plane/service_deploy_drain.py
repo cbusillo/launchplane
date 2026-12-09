@@ -634,6 +634,13 @@ def confirm_startup(store: Any) -> None:
         session.commit()
 
 
+def admission_paused_in(store: Any, session: Any) -> bool:
+    _, record = _read(session)
+    return record is not None and not admission_allowed(
+        session, store._database_mutation_timestamp(session)
+    )
+
+
 def read_status(store: Any) -> dict[str, object]:
     with store._session_factory() as session:
         _, record = _read(session)

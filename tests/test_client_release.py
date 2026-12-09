@@ -150,13 +150,14 @@ def _backup_binding(store: object, request: object) -> object:
 
 
 class ClientReleaseFixture(unittest.TestCase):
+    def database_url(self) -> str:
+        return f"sqlite+pysqlite:///{self.root / 'state.sqlite3'}"
+
     def setUp(self) -> None:
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        self.store = PostgresRecordStore(
-            database_url=f"sqlite+pysqlite:///{self.root / 'state.sqlite3'}"
-        )
+        self.store = PostgresRecordStore(database_url=self.database_url())
         self.addCleanup(self.store.close)
         self.store.ensure_schema()
         seed(self.store)
