@@ -59,7 +59,9 @@ from tests.test_client_release import ClientReleaseFixture, PRODUCT, CONTEXT, _b
 from tests.test_production_backup_provider import BackupHost, setup_memory_files
 from tests.test_release_review import BASE, HEAD
 from control_plane.contracts.odoo_prod_promotion_operation import (
+    DEFAULT_ODOO_STABLE_WORKER_MAX_ATTEMPTS,
     OdooProdPromotionOperationRecord,
+    OdooProdPromotionRunResult,
 )
 from control_plane.odoo_release_recovery import odoo_release_wrote_production
 from control_plane.release_review import build_release_review
@@ -69,7 +71,6 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
     def setUp(self, *, queue_promotion: bool = True) -> None:
         super().setUp()
         setup_memory_files(self)
-        self.logical_backup_passes = True
         self.logical_ids: list[str] = []
         baseline = self.store.read_deployment_record("deployment-prod-1")
         baseline.resolved_target = ResolvedTargetEvidence(
@@ -167,7 +168,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
 
         def logical(**kwargs: Any) -> OdooProdBackupGateResult:
             record_id = kwargs["request"].backup_record_id or "fixture-logical-backup"
-            status: Literal["pass", "fail"] = "pass" if self.logical_backup_passes else "fail"
+            status: Literal["pass", "fail"] = "pass"
             self.logical_ids.append(record_id)
             self.store.write_backup_gate_record(
                 BackupGateRecord(
@@ -255,21 +256,48 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         self.assertIsNone(self.failed.result)
         self.assertEqual(self.failed.checkpoints[-1].phase, "promotion_started")
 
-    def fail_at_logical_backup(self) -> None:
-        self.logical_backup_passes = False
-        with self.providers(decision_inputs=True):
-            result = run_odoo_stable_operation_worker_once(
-                record_store=self.store,
-                control_plane_root_path=self.root,
-                lease_owner="fixture-release",
+    def stop_at_logical_backup(self, *, attempt: int = 1) -> None:
+        """Record an attempt stopped at the in-guest logical backup releases used to take."""
+        self.fail_before_result(decision_inputs=True)
+        phases = [checkpoint.phase for checkpoint in self.failed.checkpoints]
+        validated = self.failed.checkpoints[: phases.index("validated") + 1]
+        self.store.write_backup_gate_record(
+            BackupGateRecord(
+                record_id="fixture-logical-backup",
+                context=CONTEXT,
+                instance="prod",
+                source=BACKUP_GATE_SOURCE,
+                status="fail",
+                created_at=self.failed.updated_at,
             )
-        self.assertTrue(result.terminal_write_committed)
-        self.logical_backup_passes = True
-        self.failed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
-        self.assertEqual(self.failed.status, "fail", self.failed.error_message)
-        assert self.failed.result is not None
-        self.assertEqual(self.failed.result.backup_status, "fail")
-        self.assertEqual(self.failed.checkpoints[-1].phase, "logical_backup_started")
+        )
+        self.failed = self.failed.model_copy(
+            update={
+                "attempt": attempt,
+                "error_code": "promotion_fail",
+                "checkpoints": (
+                    *validated,
+                    OdooProdPromotionCheckpoint(
+                        phase="logical_backup_started", recorded_at=validated[-1].recorded_at
+                    ),
+                ),
+                "result": OdooProdPromotionRunResult(
+                    context=CONTEXT,
+                    from_instance="testing",
+                    to_instance="prod",
+                    request_id=self.failed.request.request_id,
+                    run_status="fail",
+                    input_status="ready",
+                    backup_status="fail",
+                    artifact_id=self.accepted.checklist.candidate.artifact_id,
+                    source_git_ref=self.accepted.checklist.candidate.source_commit,
+                    backup_record_id="fixture-logical-backup",
+                    infrastructure_backup_record_id=self.failed.request.infrastructure_backup_record_id,
+                    error_message="Fictional logical backup timeout",
+                ),
+            }
+        )
+        self.store.write_odoo_prod_promotion_operation_record(self.failed)
 
     def deliver_continued_promotion(self) -> None:
         with patch(
@@ -414,6 +442,14 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         promoted, dispatched = self.run_accepted_promotion()
         self.assertEqual(promoted.status, "pass", promoted.error_message)
         self.assertEqual(dispatched, 1)
+        self.assertEqual(self.logical_ids, [])
+        assert promoted.result is not None
+        capture = promoted.request.infrastructure_backup_record_id
+        self.assertEqual(promoted.result.backup_record_id, capture)
+        self.assertEqual(
+            self.store.read_promotion_record(promoted.result.promotion_record_id).backup_record_id,
+            capture,
+        )
         production = self.store.read_release_tuple_record(context_name=CONTEXT, channel_name="prod")
         self.assertEqual(production.artifact_id, self.accepted.checklist.candidate.artifact_id)
         self.assertEqual(production.repo_shas, {"tenant-example-site": HEAD})
@@ -616,23 +652,12 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.assertEqual(applied.json()["status"], "queued")
             self.deliver_continued_promotion()
 
-    async def test_a_resumed_promotion_backs_up_to_its_own_record_and_keeps_the_first(
-        self,
-    ) -> None:
-        self.fail_before_result(decision_inputs=True)
-        (first,) = self.logical_ids
-        await self.continue_with_decision_inputs()
-        self.assertEqual(self.logical_ids, [first, f"{first}-continued-1"])
-        self.assertEqual(self.store.read_backup_gate_record(first).status, "pass")
-
     async def test_a_promotion_stopped_at_its_logical_backup_continues_the_same_acceptance(
         self,
     ) -> None:
-        self.fail_at_logical_backup()
-        (first,) = self.logical_ids
+        self.stop_at_logical_backup()
         await self.continue_with_decision_inputs()
-        self.assertEqual(self.logical_ids[1], f"{first}-continued-1")
-        self.assertEqual(self.store.read_backup_gate_record(first).status, "fail")
+        self.assertEqual(self.logical_ids, [])
         self.assertEqual(
             self.store.read_release_tuple_record(
                 context_name=CONTEXT, channel_name="prod"
@@ -641,11 +666,10 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         )
 
     async def test_a_logical_backup_stop_with_any_sign_of_a_deploy_still_refuses(self) -> None:
-        self.fail_at_logical_backup()
+        self.stop_at_logical_backup()
         assert self.failed.result is not None
         result = self.failed.result
-        (first,) = self.logical_ids
-        logical = self.store.read_backup_gate_record(first)
+        logical = self.store.read_backup_gate_record("fixture-logical-backup")
         changes: dict[str, Callable[[], object]] = {
             "deployment": lambda: self.store.write_odoo_prod_promotion_operation_record(
                 self.failed.model_copy(
@@ -704,13 +728,15 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             replayed = await self.continuation(body)
             self.assertEqual(replayed.json()["status"], "replayed")
 
-    async def test_a_logical_backup_stop_after_a_recapture_recaptures_again_and_promotes(
+    async def test_a_logical_backup_stop_at_its_attempt_limit_recaptures_and_promotes_once(
         self,
     ) -> None:
         from tests.test_generic_web_client_release import expired_backup_clock
 
-        async def recapture_and_resume(reason: str) -> None:
-            body: dict[str, object] = {"reason": reason}
+        self.stop_at_logical_backup(attempt=DEFAULT_ODOO_STABLE_WORKER_MAX_ATTEMPTS)
+        with self.providers(decision_inputs=True):
+            self.ready_plan()
+            body: dict[str, object] = {"reason": "Fictional backup aged out at the attempt limit"}
             with expired_backup_clock(self.store, self.backup_id):
                 reviewed = await self.continuation(body)
                 self.assertEqual(reviewed.status_code, 200, reviewed.text)
@@ -721,31 +747,69 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                 self.assertEqual(applied.json()["status"], "queued", applied.text)
             self.capture_backup()
             self.assertEqual(self.advance(), (self.operation_id,))
-
-        self.fail_before_result(decision_inputs=True)
-        with self.providers(decision_inputs=True):
-            self.ready_plan()
-            await recapture_and_resume("Fictional first recapture")
-            self.logical_backup_passes = False
-            with patch(
-                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
-                side_effect=AssertionError("A failed logical backup must stop before any deploy"),
-            ):
-                run_odoo_stable_operation_worker_once(
-                    record_store=self.store,
-                    control_plane_root_path=self.root,
-                    lease_owner="fixture-second-attempt",
-                )
-            self.logical_backup_passes = True
-            stopped = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
-            self.assertEqual(stopped.checkpoints[-1].phase, "logical_backup_started")
-            await asyncio.sleep(1.1)
-            await recapture_and_resume("Fictional second recapture")
+            pending = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+            self.assertEqual(pending.previous_attempt, self.failed)
+            self.assertEqual(pending.attempt, 0)
             self.deliver_continued_promotion()
-        first, second, third = self.logical_ids
-        self.assertEqual((second, third), (f"{first}-continued-1", f"{first}-continued-2"))
-        self.assertEqual(self.store.read_backup_gate_record(first).status, "pass")
-        self.assertEqual(self.store.read_backup_gate_record(second).status, "fail")
+        self.assertEqual(self.logical_ids, [])
+
+    async def test_a_refused_promotion_continues_after_its_gating_capture_is_retaken(
+        self,
+    ) -> None:
+        from tests.test_generic_web_client_release import expired_backup_clock
+
+        self.refuse_original()
+        assert self.failed.result is not None
+        self.assertEqual(
+            self.failed.result.backup_record_id,
+            self.original.request.infrastructure_backup_record_id,
+        )
+        with self.providers():
+            self.ready_plan()
+            body: dict[str, object] = {"reason": "Fictional capture aged out after a refusal"}
+            with expired_backup_clock(self.store, self.backup_id):
+                reviewed = await self.continuation(body)
+                self.assertEqual(reviewed.json()["operation_id"], self.backup_id, reviewed.text)
+                applied = await self.continuation(
+                    {**body, "apply": True, "expected_digest": reviewed.json()["review_digest"]}
+                )
+                self.assertEqual(applied.json()["status"], "queued", applied.text)
+            await asyncio.sleep(1.1)
+            self.capture_backup()
+            self.assertEqual(self.advance(), (self.operation_id,))
+            self.deliver_continued_promotion()
+
+    def test_only_a_client_accepted_in_place_release_skips_its_logical_backup(self) -> None:
+        from control_plane.contracts.release_review import AbsentProduction
+        from control_plane.workflows.odoo_prod_promotion import (
+            infrastructure_capture_is_release_backup,
+        )
+
+        capture = self.original.request.infrastructure_backup_record_id
+        first = self.accepted.model_copy(
+            update={
+                "checklist": self.accepted.checklist.model_copy(
+                    update={"production": AbsentProduction.model_construct()}
+                )
+            }
+        )
+        self.assertTrue(
+            infrastructure_capture_is_release_backup(
+                self.accepted, cutover=False, infrastructure_backup_record_id=capture
+            )
+        )
+        for name, release, cutover in (
+            ("hotfix", self.accepted.model_copy(update={"decision": "temporary_hotfix"}), False),
+            ("override", self.accepted.model_copy(update={"decision": "overridden"}), False),
+            ("first release", first, False),
+            ("two-slot", self.accepted, True),
+        ):
+            with self.subTest(name):
+                self.assertFalse(
+                    infrastructure_capture_is_release_backup(
+                        release, cutover=cutover, infrastructure_backup_record_id=capture
+                    )
+                )
 
     async def test_one_recapture_continues_the_original_promotion_only_once(self) -> None:
         from tests.test_generic_web_client_release import expired_backup_clock
@@ -1115,14 +1179,13 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         backup = self.store.read_backup_gate_record(
             self.original.request.infrastructure_backup_record_id
         )
-        logical = self.store.read_backup_gate_record("fixture-logical-backup")
         with self.providers():
             body = await self.reviewed_body()
             with expired_backup_clock(self.store, self.backup_id):
                 recapture = await self.continuation({"reason": body["reason"]})
                 self.assertEqual(recapture.json()["operation_id"], self.backup_id, recapture.text)
             for record in (
-                logical.model_copy(update={"status": "fail"}),
+                backup.model_copy(update={"status": "fail"}),
                 backup.model_copy(
                     update={"evidence": {**backup.evidence, "snapshot_name": "different-snapshot"}}
                 ),
@@ -1130,7 +1193,6 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                 self.store.write_backup_gate_record(record)
                 refused = await self.continuation({"reason": body["reason"]})
                 self.assertEqual(refused.status_code, 409, refused.text)
-                self.store.write_backup_gate_record(logical)
                 self.store.write_backup_gate_record(backup)
             other = self.promotion.model_copy(
                 deep=True, update={"record_id": "fictional-other-consumer"}

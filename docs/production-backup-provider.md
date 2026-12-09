@@ -305,8 +305,10 @@ age is measured from that operation's own completion time; completing PBS does
 not reset the snapshot clock. Size the policy from observed backup durations.
 Missing, failed, partial, stale, future-dated, mismatched or superseded evidence
 refuses deployment. Promotion records retain the infrastructure backup and
-operation IDs plus exact policy/target evidence. Odoo keeps its logical evidence
-in the same record and prefixes the additional infrastructure evidence keys.
+operation IDs plus exact policy/target evidence. An accepted in-place Odoo
+release names this capture as its backup gate and takes no logical backup. Odoo
+releases that still take one keep its evidence in the same record and prefix the
+additional infrastructure evidence keys.
 
 Deployment holds the same canonical guest lock as capture and retention. Current
 authority, evidence age and capture supersession are checked under that lock

@@ -1894,7 +1894,9 @@ class ClientReleaseTests(ClientReleaseFixture):
         from tests.support.promotion_backup import stub_verified_promotion_backup
 
         stub_verified_promotion_backup(self, "control_plane.workflows.odoo_prod_promotion_run")
-        stub_verified_promotion_backup(self, "control_plane.workflows.odoo_prod_promotion")
+        stub_verified_promotion_backup(
+            self, "control_plane.workflows.odoo_prod_promotion", record=True
+        )
         for module in ("odoo_prod_promotion_run", "odoo_prod_promotion"):
             stack.enter_context(patch(f"control_plane.workflows.{module}.require_release_approval"))
 

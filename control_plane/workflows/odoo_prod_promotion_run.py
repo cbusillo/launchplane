@@ -45,8 +45,10 @@ from control_plane.workflows.odoo_prod_promotion_inputs import (
     OdooProdPromotionInputsRequest,
     OdooProdPromotionInputsResult,
     OdooProdPromotionInputsStore,
-    build_odoo_prod_backup_record_id,
     resolve_odoo_prod_promotion_inputs,
+)
+from control_plane.workflows.odoo_prod_promotion import (
+    infrastructure_capture_is_release_backup,
 )
 
 
@@ -231,7 +233,6 @@ def execute_odoo_prod_promotion_run(
     release_decision: ReleaseReviewDecisionRecord | None = None,
     operation_id: str = "",
     operation_lease_owner: str = "",
-    continuation: int = 0,
 ) -> OdooProdPromotionRunResult:
     """Run one promotion; the durable worker passes checkpoints, the sync route does not.
 
@@ -253,17 +254,6 @@ def execute_odoo_prod_promotion_run(
     )
     release_decision = admission.release_decision
     inputs_result = admission.inputs_result
-    if continuation and continuation_plan is None and inputs_result.backup_record_id:
-        inputs_result = inputs_result.model_copy(
-            update={
-                "backup_record_id": build_odoo_prod_backup_record_id(
-                    context=request.context,
-                    instance=request.to_instance,
-                    request_id=request.request_id,
-                    continuation=continuation,
-                )
-            }
-        )
     if admission.blocked_reason:
         from control_plane.odoo_cutover_plan import cutover_identity
 
@@ -323,9 +313,20 @@ def execute_odoo_prod_promotion_run(
                 error_message=str(error),
             )
     record_phase("validated")
-    if provider_effect_checkpoint is not None:
-        provider_effect_checkpoint(ODOO_LOGICAL_BACKUP_EFFECT)
-    record_phase("logical_backup_started")
+    from control_plane.contracts.release_review import AbsentProduction
+
+    absent = release_decision is not None and isinstance(
+        release_decision.checklist.production, AbsentProduction
+    )
+    capture_only = infrastructure_capture_is_release_backup(
+        release_decision,
+        cutover=cutover_plan is not None or continuation_plan is not None,
+        infrastructure_backup_record_id=request.infrastructure_backup_record_id,
+    )
+    if not capture_only:
+        if provider_effect_checkpoint is not None:
+            provider_effect_checkpoint(ODOO_LOGICAL_BACKUP_EFFECT)
+        record_phase("logical_backup_started")
     original_backup = None
     if cutover_plan is not None:
         from control_plane.odoo_cutover_plan import cutover_record_id
@@ -356,19 +357,25 @@ def execute_odoo_prod_promotion_run(
             backup_record_id=original_backup.record_id,
             backup_status="pass",
         )
+    elif continuation_plan is not None:
+        raise ValueError("continuation lacks its original ordinary logical backup gate")
+    elif capture_only:
+        inputs_result = inputs_result.model_copy(
+            update={"backup_record_id": request.infrastructure_backup_record_id}
+        )
+        backup_result = OdooProdBackupGateResult(
+            context=request.context,
+            instance=request.to_instance,
+            backup_record_id=request.infrastructure_backup_record_id,
+            backup_status="pass",
+        )
     else:
-        if continuation_plan is not None:
-            raise ValueError("continuation lacks its original ordinary logical backup gate")
-        from control_plane.contracts.release_review import AbsentProduction
         from control_plane.odoo_first_release import (
             back_up_first_release_retained_stack,
             capture_first_release_absence,
             first_release_has_retained_stack,
         )
 
-        absent = release_decision is not None and isinstance(
-            release_decision.checklist.production, AbsentProduction
-        )
         stopped = (
             absent
             and release_decision is not None
@@ -410,7 +417,8 @@ def execute_odoo_prod_promotion_run(
             error_message=backup_result.error_message or "Odoo prod backup gate failed.",
         )
 
-    record_phase("logical_backup_completed")
+    if not capture_only:
+        record_phase("logical_backup_completed")
     if provider_effect_checkpoint is not None:
         provider_effect_checkpoint(ODOO_PROD_DEPLOY_EFFECT)
     record_phase("promotion_started")

@@ -18608,7 +18608,7 @@ class PostgresRecordStore(HumanSessionStore):
                 or resumed.continuation_reason != review.reason
                 or resumed.status != "pending"
                 or resumed.phase != "created"
-                or resumed.attempt != expected.attempt
+                or resumed.attempt != 0
                 or resumed.result is not None
                 or resumed.checkpoints != (expected.checkpoints[0],)
             ):
