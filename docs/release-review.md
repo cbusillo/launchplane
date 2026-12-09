@@ -1506,6 +1506,18 @@ use) against that observation, on its own connection. Each lock wait lasts at mo
 and logs the PostgreSQL lock holders as `continuation_lock_timeout`. That record
 shows database holders only, not the holders' Python stacks.
 
+An original that wrote to production and was rolled back can also continue.
+When its automatic recovery failed determinately (status `fail` with a result,
+never an unknown outcome), Review returns that recovery and Apply requeues it
+once with a fresh attempt budget, archiving the failed attempt in
+`previous_attempt` with the same receipt fields. The recovery redeploys only its
+pinned artifact, with the recovery's own checks; it runs even while releases
+are held, as automatic recovery does. Once the recovery has passed, Review
+qualifies the original like a stopped one: the current release, window, plan
+and target checks apply, and the restored deployment is accepted as the serving
+baseline. A capture taken before the recovery finished is always retaken first.
+A continued attempt that writes and fails again gets its own recovery.
+
 When the original's verified infrastructure backup has expired or been
 superseded, Review instead returns the release's backup operation, and Apply
 requeues that backup for a fresh capture under the same acceptance, as for

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -271,6 +271,8 @@ def require_production_promotion_backup(
             continue
         if promotion_is_temporary_admission_refusal(promotion):
             continue
+        if promotion_consumed_an_earlier_capture(promotion, evidence):
+            continue
         if backup_record_id in (
             promotion.backup_gate.evidence.get("backup_record_id"),
             promotion.backup_gate.evidence.get("infrastructure_backup_record_id"),
@@ -293,6 +295,16 @@ def require_production_promotion_backup(
             "admission_checked_at": now.isoformat(),
         },
     )
+
+
+def promotion_consumed_an_earlier_capture(
+    promotion: PromotionRecord, capture_evidence: Mapping[str, str]
+) -> bool:
+    """Whether the promotion used an earlier capture now retaken under the same record id."""
+    consumed_snapshot = promotion.backup_gate.evidence.get(
+        "infrastructure_snapshot_name"
+    ) or promotion.backup_gate.evidence.get("snapshot_name")
+    return bool(consumed_snapshot) and consumed_snapshot != capture_evidence.get("snapshot_name")
 
 
 @contextmanager
