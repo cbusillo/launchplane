@@ -1098,19 +1098,6 @@ order by a.pid limit 50
 """
 
 
-def _log_continuation_lock_holders(session: Any) -> None:
-    try:
-        session.execute(text("SET LOCAL statement_timeout = '2s'"))
-        rows = [dict(row._mapping) for row in session.execute(text(_CONTINUATION_LOCK_HOLDERS_SQL))]
-        session.rollback()
-    except SQLAlchemyError as error:
-        logging.warning("continuation_lock_timeout holders unavailable: %s", type(error).__name__)
-        return
-    logging.warning(
-        "continuation_lock_timeout %s", json.dumps({"holders": rows}, default=str, sort_keys=True)
-    )
-
-
 class Base(DeclarativeBase):
     pass
 
@@ -8338,34 +8325,29 @@ class PostgresRecordStore(HumanSessionStore):
                 self._disposable_authority_context.observation_read_session = previous
                 session.rollback()
 
-    @contextmanager
-    def _bounded_continuation_locks(self, session: Any) -> Iterator[None]:
-        from control_plane.client_release_backup_continuation import BackupContinuationRefused
-
+    def _bound_continuation_lock_waits(self, session: Any) -> None:
         if not self.database_url.startswith("sqlite"):
             session.execute(text(f"SET LOCAL lock_timeout = '{CONTINUATION_LOCK_TIMEOUT}'"))
-        try:
-            yield
-        except DBAPIError as error:
-            if getattr(error.orig, "sqlstate", "") != LOCK_NOT_AVAILABLE_SQLSTATE:
-                raise
-            session.rollback()
-            _log_continuation_lock_holders(session)
-            raise BackupContinuationRefused("backup_continuation_busy") from error
 
-    @contextmanager
-    def _held_continuation_session(self, session: Any) -> Iterator[None]:
-        context = self._disposable_authority_context
-        outer = (
-            getattr(context, "observation_read_session", None),
-            getattr(context, "session", None),
-        )
-        context.observation_read_session = session
-        context.session = session
+    def log_continuation_lock_holders(self) -> None:
+        if self.database_url.startswith("sqlite"):
+            return
         try:
-            yield
-        finally:
-            context.observation_read_session, context.session = outer
+            with self._session_factory() as session:
+                session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                rows = [
+                    dict(row._mapping)
+                    for row in session.execute(text(_CONTINUATION_LOCK_HOLDERS_SQL))
+                ]
+        except SQLAlchemyError as error:
+            logging.warning(
+                "continuation_lock_timeout holders unavailable: %s", type(error).__name__
+            )
+            return
+        logging.warning(
+            "continuation_lock_timeout %s",
+            json.dumps({"holders": rows}, default=str, sort_keys=True),
+        )
 
     def _begin_serialized_write(self, session: Any) -> None:
         if self.database_url.startswith("sqlite"):
@@ -18553,10 +18535,13 @@ class PostgresRecordStore(HumanSessionStore):
         root: Path,
         review: BackupContinuationReview,
         actor: str,
-        observed: Any,
+        observed: Any = None,
     ) -> bool:
+        from control_plane.client_release_odoo_continuation import qualify_odoo_continuation
+        from control_plane.client_release_backup_continuation import BackupContinuationRefused
         from control_plane.workflows.production_promotion_backup import (
             _read_operation,
+            _source_key,
             ODOO_PROMOTION_BACKUP_ACTION,
         )
 
@@ -18569,84 +18554,69 @@ class PostgresRecordStore(HumanSessionStore):
             expected.request.infrastructure_backup_record_id,
         )
         with self._session_factory() as session:
-            with self._bounded_continuation_locks(session):
-                return self._continue_pre_effect_odoo_locked(
-                    session, expected, resumed, root, review, actor, capture, observed
-                )
-
-    def _continue_pre_effect_odoo_locked(
-        self,
-        session: Any,
-        expected: OdooProdPromotionOperationRecord,
-        resumed: OdooProdPromotionOperationRecord,
-        root: Path,
-        review: BackupContinuationReview,
-        actor: str,
-        capture: Any,
-        observed: Any,
-    ) -> bool:
-        from control_plane.client_release_odoo_continuation import qualify_odoo_continuation
-        from control_plane.client_release_backup_continuation import BackupContinuationRefused
-        from control_plane.workflows.production_promotion_backup import _source_key
-
-        self._lock_odoo_stable_lane(
-            session,
-            product=expected.product,
-            context=expected.context,
-            instance=expected.instance,
-        )
-        self._lock_product_authority_bundle_write(session)
-        if not self._try_production_backup_source_lock(session, _source_key(capture)):
-            raise BackupContinuationRefused("backup_source_busy")
-        row = self._locked_release_operation_row(
-            session, LaunchplaneOdooProdPromotionOperationRow, expected.operation_id
-        )
-        current = self._read_payload(
-            model_type=OdooProdPromotionOperationRecord, payload=row.payload
-        )
-        if current != expected:
-            return False
-        if (
-            self._active_odoo_stable_lane_operation_owner(
+            self._bound_continuation_lock_waits(session)
+            self._lock_odoo_stable_lane(
                 session,
                 product=expected.product,
                 context=expected.context,
                 instance=expected.instance,
             )
-            is not None
-        ):
-            raise BackupContinuationRefused("odoo_lane_busy")
-        with self._held_continuation_session(session):
-            evidence = qualify_odoo_continuation(
-                self,
-                root,
-                expected.product,
-                expected.authorization.release_decision_record_id,
-                review,
-                actor,
-                observed=observed,
-                session=session,
+            self._lock_product_authority_bundle_write(session)
+            if not self._try_production_backup_source_lock(session, _source_key(capture)):
+                raise BackupContinuationRefused("backup_source_busy")
+            row = self._locked_release_operation_row(
+                session, LaunchplaneOdooProdPromotionOperationRow, expected.operation_id
             )
-        if (
-            evidence.recapture is not None
-            or evidence.operation != expected
-            or evidence.digest != review.expected_digest
-            or resumed.previous_attempt != expected
-            or resumed.previous_promotion != evidence.promotion
-            or resumed.continuation_digest != evidence.digest
-            or resumed.continuation_actor != actor
-            or resumed.continuation_reason != review.reason
-            or resumed.status != "pending"
-            or resumed.phase != "created"
-            or resumed.attempt != expected.attempt
-            or resumed.result is not None
-            or resumed.checkpoints != (expected.checkpoints[0],)
-        ):
-            raise BackupContinuationRefused("backup_continuation_review_changed")
-        OdooProdPromotionOperationRecord.model_validate(resumed.model_dump(mode="json"))
-        self._sync_release_operation_row(row, resumed)
-        session.commit()
-        return True
+            current = self._read_payload(
+                model_type=OdooProdPromotionOperationRecord, payload=row.payload
+            )
+            if current != expected:
+                return False
+            if (
+                self._active_odoo_stable_lane_operation_owner(
+                    session,
+                    product=expected.product,
+                    context=expected.context,
+                    instance=expected.instance,
+                )
+                is not None
+            ):
+                raise BackupContinuationRefused("odoo_lane_busy")
+            outer = getattr(self._disposable_authority_context, "observation_read_session", None)
+            self._disposable_authority_context.observation_read_session = session
+            try:
+                evidence = qualify_odoo_continuation(
+                    self,
+                    root,
+                    expected.product,
+                    expected.authorization.release_decision_record_id,
+                    review,
+                    actor,
+                    observed=observed,
+                    session=session,
+                )
+            finally:
+                self._disposable_authority_context.observation_read_session = outer
+            if (
+                evidence.recapture is not None
+                or evidence.operation != expected
+                or evidence.digest != review.expected_digest
+                or resumed.previous_attempt != expected
+                or resumed.previous_promotion != evidence.promotion
+                or resumed.continuation_digest != evidence.digest
+                or resumed.continuation_actor != actor
+                or resumed.continuation_reason != review.reason
+                or resumed.status != "pending"
+                or resumed.phase != "created"
+                or resumed.attempt != expected.attempt
+                or resumed.result is not None
+                or resumed.checkpoints != (expected.checkpoints[0],)
+            ):
+                raise BackupContinuationRefused("backup_continuation_review_changed")
+            OdooProdPromotionOperationRecord.model_validate(resumed.model_dump(mode="json"))
+            self._sync_release_operation_row(row, resumed)
+            session.commit()
+            return True
 
     def cancel_pending_odoo_prod_promotion_operation_record(
         self, record: OdooProdPromotionOperationRecord
@@ -19462,80 +19432,72 @@ class PostgresRecordStore(HumanSessionStore):
         expected_backup: BackupGateRecord,
         expected_native_context: dict[str, Any],
     ) -> bool:
-
-        if expected.binding is None:
-            return False
-        with self._session_factory() as session:
-            self._begin_serialized_write(session)
-            with self._bounded_continuation_locks(session):
-                return self._continue_precapture_backup_locked(
-                    session, expected, resumed, expected_backup, expected_native_context
-                )
-
-    def _continue_precapture_backup_locked(
-        self,
-        session: Any,
-        expected: VeriReelProdBackupGateOperationRecord,
-        resumed: VeriReelProdBackupGateOperationRecord,
-        expected_backup: BackupGateRecord,
-        expected_native_context: dict[str, Any],
-    ) -> bool:
         from control_plane.client_release_backup_continuation import (
             BackupContinuationRefused,
             require_continuable_backup,
         )
         from control_plane.workflows.production_promotion_backup import _source_key
 
-        self._lock_product_authority_bundle_write(session)
-        if not self._try_production_backup_source_lock(session, _source_key(expected)):
-            raise BackupContinuationRefused("backup_source_busy")
-        row = session.scalar(
-            select(LaunchplaneVeriReelProdBackupGateOperationRow)
-            .where(
-                LaunchplaneVeriReelProdBackupGateOperationRow.operation_id == expected.operation_id
-            )
-            .with_for_update()
-        )
-        backup_row = session.scalar(
-            select(LaunchplaneBackupGateRow)
-            .where(LaunchplaneBackupGateRow.record_id == expected.backup_record_id)
-            .with_for_update()
-        )
-        if (
-            row is None
-            or backup_row is None
-            or self._read_payload(
-                model_type=VeriReelProdBackupGateOperationRecord, payload=row.payload
-            )
-            != expected
-            or self._read_payload(model_type=BackupGateRecord, payload=backup_row.payload)
-            != expected_backup
-            or resumed.previous_attempt != expected
-            or resumed.previous_backup != expected_backup
-            or resumed.status != "pending"
-            or resumed.operation_id != expected.operation_id
-            or resumed.binding != expected.binding
-            or resumed.authorization != expected.authorization
-            or resumed.backup_record_id != expected.backup_record_id
-            or resumed.result is not None
-            or resumed.phase != "created"
-        ):
+        if expected.binding is None:
             return False
-        with self._held_continuation_session(session):
+        with self._session_factory() as session:
+            self._begin_serialized_write(session)
+            self._bound_continuation_lock_waits(session)
+            self._lock_product_authority_bundle_write(session)
+            if not self._try_production_backup_source_lock(session, _source_key(expected)):
+                raise BackupContinuationRefused("backup_source_busy")
+            row = session.scalar(
+                select(LaunchplaneVeriReelProdBackupGateOperationRow)
+                .where(
+                    LaunchplaneVeriReelProdBackupGateOperationRow.operation_id
+                    == expected.operation_id
+                )
+                .with_for_update()
+            )
+            backup_row = session.scalar(
+                select(LaunchplaneBackupGateRow)
+                .where(LaunchplaneBackupGateRow.record_id == expected.backup_record_id)
+                .with_for_update()
+            )
             if (
-                require_continuable_backup(self, expected, expected_backup)
-                != expected_native_context
+                row is None
+                or backup_row is None
+                or self._read_payload(
+                    model_type=VeriReelProdBackupGateOperationRecord, payload=row.payload
+                )
+                != expected
+                or self._read_payload(model_type=BackupGateRecord, payload=backup_row.payload)
+                != expected_backup
+                or resumed.previous_attempt != expected
+                or resumed.previous_backup != expected_backup
+                or resumed.status != "pending"
+                or resumed.operation_id != expected.operation_id
+                or resumed.binding != expected.binding
+                or resumed.authorization != expected.authorization
+                or resumed.backup_record_id != expected.backup_record_id
+                or resumed.result is not None
+                or resumed.phase != "created"
             ):
-                raise BackupContinuationRefused("backup_continuation_review_changed")
-        pending_backup = expected_backup.model_copy(
-            update={"status": "pending", "evidence": {}, "created_at": resumed.updated_at}
-        )
-        backup_row.status = pending_backup.status
-        backup_row.created_at = pending_backup.created_at
-        backup_row.payload = self._payload_dict(pending_backup)
-        self._sync_verireel_prod_backup_gate_operation_row(row, resumed)
-        session.commit()
-        return True
+                return False
+            outer = getattr(self._disposable_authority_context, "observation_read_session", None)
+            self._disposable_authority_context.observation_read_session = session
+            try:
+                if (
+                    require_continuable_backup(self, expected, expected_backup)
+                    != expected_native_context
+                ):
+                    raise BackupContinuationRefused("backup_continuation_review_changed")
+            finally:
+                self._disposable_authority_context.observation_read_session = outer
+            pending_backup = expected_backup.model_copy(
+                update={"status": "pending", "evidence": {}, "created_at": resumed.updated_at}
+            )
+            backup_row.status = pending_backup.status
+            backup_row.created_at = pending_backup.created_at
+            backup_row.payload = self._payload_dict(pending_backup)
+            self._sync_verireel_prod_backup_gate_operation_row(row, resumed)
+            session.commit()
+            return True
 
     def _sync_verireel_prod_backup_gate_operation_row(
         self,

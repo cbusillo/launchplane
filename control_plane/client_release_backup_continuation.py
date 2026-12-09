@@ -1,9 +1,11 @@
 import hashlib
 import json
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.exc import DBAPIError
 
 from control_plane.client_release import (
     CLIENT_RELEASE_IDEMPOTENCY_SCOPE,
@@ -34,7 +36,7 @@ from control_plane.contracts.verireel_prod_backup_gate_operation import (
 from control_plane.contracts.odoo_prod_promotion_operation import OdooProdPromotionOperationRecord
 from control_plane.guest_capture_credentials import guest_capture_metadata
 from control_plane.odoo_business_hours import BusinessHoursHeld, require_release_window
-from control_plane.storage.postgres import PostgresRecordStore
+from control_plane.storage.postgres import LOCK_NOT_AVAILABLE_SQLSTATE, PostgresRecordStore
 from control_plane.workflows.production_backup_gate import resolve_production_backup_binding
 from control_plane.workflows.production_promotion_backup import (
     BackupCaptureNotAdmissible,
@@ -341,6 +343,16 @@ def resumed_backup_operation(
     )
 
 
+def bounded_lock_waits(store: PostgresRecordStore, call: Callable[[], bool]) -> bool:
+    try:
+        return call()
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", "") != LOCK_NOT_AVAILABLE_SQLSTATE:
+            raise
+        store.log_continuation_lock_holders()
+        raise BackupContinuationRefused("backup_continuation_busy") from error
+
+
 def _has_continuation_receipt(
     operation: VeriReelProdBackupGateOperationRecord | OdooProdPromotionOperationRecord,
     review: BackupContinuationReview,
@@ -482,11 +494,14 @@ def continue_release_backup(
         if review.expected_digest != digest:
             raise BackupContinuationRefused("backup_continuation_review_changed")
         resumed = resumed_backup_operation(operation, backup, digest, review, actor, trace_id)
-        if not store.continue_precapture_backup_operation(
-            expected=operation,
-            resumed=resumed,
-            expected_backup=backup,
-            expected_native_context=native_context,
+        if not bounded_lock_waits(
+            store,
+            lambda: store.continue_precapture_backup_operation(
+                expected=operation,
+                resumed=resumed,
+                expected_backup=backup,
+                expected_native_context=native_context,
+            ),
         ):
             current = store.read_verireel_prod_backup_gate_operation_record(operation_id)
             if not _has_continuation_receipt(current, review, actor):

@@ -20,6 +20,7 @@ from control_plane.client_release_backup_continuation import (
     BackupContinuationResult,
     BackupContinuationReview,
     _has_continuation_receipt,
+    bounded_lock_waits,
     require_continuable_backup,
     resumed_backup_operation,
 )
@@ -478,18 +479,23 @@ def continue_release_odoo_promotion(
         if review.expected_digest != evidence.digest:
             raise BackupContinuationRefused("backup_continuation_review_changed")
         if evidence.recapture is not None and evidence.recapture_backup is not None:
-            continued = store.continue_precapture_backup_operation(
-                expected=evidence.recapture,
-                resumed=resumed_backup_operation(
-                    evidence.recapture,
-                    evidence.recapture_backup,
-                    evidence.digest,
-                    review,
-                    actor,
-                    trace_id,
+            resumed = resumed_backup_operation(
+                evidence.recapture,
+                evidence.recapture_backup,
+                evidence.digest,
+                review,
+                actor,
+                trace_id,
+            )
+            expected, expected_backup = evidence.recapture, evidence.recapture_backup
+            continued = bounded_lock_waits(
+                store,
+                lambda: store.continue_precapture_backup_operation(
+                    expected=expected,
+                    resumed=resumed,
+                    expected_backup=expected_backup,
+                    expected_native_context={},
                 ),
-                expected_backup=evidence.recapture_backup,
-                expected_native_context={},
             )
             current_receipt: (
                 OdooProdPromotionOperationRecord | VeriReelProdBackupGateOperationRecord
@@ -572,13 +578,17 @@ def _continue_promotion(
             "checkpoints": (operation.checkpoints[0],),
         }
     )
-    return store.continue_pre_effect_odoo_promotion_operation(
-        expected=operation,
-        resumed=OdooProdPromotionOperationRecord.model_validate(resumed.model_dump(mode="json")),
-        root=root,
-        review=review,
-        actor=actor,
-        observed=evidence.observation,
+    validated = OdooProdPromotionOperationRecord.model_validate(resumed.model_dump(mode="json"))
+    return bounded_lock_waits(
+        store,
+        lambda: store.continue_pre_effect_odoo_promotion_operation(
+            expected=operation,
+            resumed=validated,
+            root=root,
+            review=review,
+            actor=actor,
+            observed=evidence.observation,
+        ),
     )
 
 

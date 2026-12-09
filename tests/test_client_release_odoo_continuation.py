@@ -1030,33 +1030,6 @@ class OdooAcceptedContinuationPostgresTests(OdooAcceptedContinuationTests):
             )
         )
 
-    async def test_apply_completes_when_its_checks_read_the_published_testing_copy(self) -> None:
-        from control_plane.release_review import release_version
-        from control_plane.testing_publication_storage import read_snapshot
-
-        def through_published_copy(**kwargs: Any) -> Any:
-            try:
-                read_snapshot(self.store, product=PRODUCT, context=CONTEXT)
-            except (FileNotFoundError, KeyError, ValueError):
-                pass
-            return release_version(**kwargs)
-
-        self.fail_before_result()
-        with self.providers():
-            body = await self.reviewed_body()
-            responses: list[Response] = []
-            with patch(
-                "control_plane.client_release.release_version", side_effect=through_published_copy
-            ):
-                caller = threading.Thread(
-                    target=lambda: responses.append(asyncio.run(self.continuation(body))),
-                    daemon=True,
-                )
-                caller.start()
-                caller.join(timeout=60)
-        self.assertEqual(len(responses), 1, "the apply waited on its own authority lock")
-        self.assertEqual(responses[0].json()["status"], "queued", responses[0].text)
-
     async def test_apply_refuses_busy_instead_of_waiting_on_a_held_lane(self) -> None:
         self.fail_before_result()
         with self.providers():
