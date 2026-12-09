@@ -990,6 +990,15 @@ def require_release_approval(
     return review.latest_decision
 
 
+def _instant(value: str) -> datetime | None:
+    """A timezone-aware instant, or None when the record cannot establish one."""
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
+
+
 def accepted_release_candidate(
     store: ReleaseReviewStore,
     profile: LaunchplaneProductProfileRecord,
@@ -1056,7 +1065,9 @@ def accepted_release_source(
             raise ReleaseEvidenceUnavailable("testing_lane_missing")
         production = release_version(store=store, profile=profile, instance="prod")
         artifact, candidate = accepted_release_candidate(store, profile, decision)
-        decided_at = datetime.fromisoformat(decision.decided_at)
+        decided_at = _instant(decision.decided_at)
+        if decided_at is None:
+            raise ValueError("decision time is unreadable")
         qualified: DeploymentRecord | None = next(
             (
                 record
@@ -1071,10 +1082,10 @@ def accepted_release_source(
                 # A recorded commit must be the accepted one; the manifest binds the rest.
                 and (
                     not re.fullmatch(r"[0-9a-fA-F]{7,40}", record.source_git_ref)
-                    or artifact.source_commit.startswith(record.source_git_ref)
+                    or artifact.source_commit.lower().startswith(record.source_git_ref.lower())
                 )
-                and record.deploy.finished_at
-                and datetime.fromisoformat(record.deploy.finished_at) <= decided_at
+                and (finished := _instant(record.deploy.finished_at)) is not None
+                and finished <= decided_at
             ),
             None,
         )

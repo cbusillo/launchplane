@@ -1049,6 +1049,27 @@ class ClientReleaseTests(ClientReleaseFixture):
             self.assertEqual(changed_testing.steps[0].status, "pass")
             self.assertEqual(changed_testing.steps[0].operation_id, backup_id)
             self.store.write_release_tuple_record(testing)
+            # A decision-bound refusal is explained, not left as a silent wait.
+            self.store.write_odoo_instance_override_record(
+                OdooInstanceOverrideRecord(
+                    context=CONTEXT,
+                    instance="prod",
+                    website_settings=intent(),
+                    updated_at="2026-09-23T00:00:00Z",
+                )
+            )
+            stale_settings = read_client_release_run(
+                store=self.store,
+                profile=self.store.read_product_profile_record(PRODUCT),
+                decision=accepted,
+            )
+            assert stale_settings is not None
+            self.assertIn("changed after the decision", stale_settings.blocked_reason)
+            self.store.write_odoo_instance_override_record(
+                OdooInstanceOverrideRecord(
+                    context=CONTEXT, instance="prod", updated_at="2026-09-23T00:00:01Z"
+                )
+            )
             restored = read_client_release_run(
                 store=self.store,
                 profile=self.store.read_product_profile_record(PRODUCT),
@@ -1417,6 +1438,12 @@ class ClientReleaseTests(ClientReleaseFixture):
             )
         )
         self.assertTrue(client_release_grant_allows(self.store, grant))
+        # So does a product moved to another repository.
+        self.store.write_product_profile_record(
+            current.model_copy(update={"repository": "example/other-site"})
+        )
+        self.assertFalse(client_release_grant_allows(self.store, grant))
+        self.store.write_product_profile_record(current)
         self.store.write_product_profile_record(
             current.model_copy(update={"release_on_acceptance": "held"})
         )

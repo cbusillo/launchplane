@@ -709,7 +709,9 @@ def client_release_grant_allows(
         )
     except (FileNotFoundError, ValueError):
         return False
-    return candidate == decision.checklist.candidate
+    return candidate == decision.checklist.candidate and (
+        profile.driver_id != "odoo" or decision.checklist.repository == profile.repository
+    )
 
 
 def _generic_web_release_authority_allows(
@@ -1148,6 +1150,15 @@ def _release_run_blocked_reason(
         and production in (decision.checklist.production, decision.checklist.candidate)
     ):
         return "The production version has changed since this release was accepted. Its release evidence must be reviewed before it can advance."
+    if (
+        profile.driver_id == "odoo"
+        and next_step.kind in {"backup", "promote"}
+        and next_step.status == "not_started"
+    ):
+        try:
+            accepted_release_source(record_store=store, profile=profile, decision=decision)
+        except AcceptedReleaseRefused as error:
+            return error.message
     return ""
 
 

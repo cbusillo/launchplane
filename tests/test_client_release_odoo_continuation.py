@@ -479,7 +479,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                         "qualification": "no recorded testing qualification",
                         "later qualification": "no recorded testing qualification",
                         "other commit": "no recorded testing qualification",
-                        "repository": "no longer approved",
+                        "repository": "no longer covers",
                     }[name],
                     refused.error_message,
                 )

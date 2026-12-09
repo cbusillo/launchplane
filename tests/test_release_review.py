@@ -30,6 +30,7 @@ from control_plane.contracts.release_review import ReleaseReviewDecisionRecord, 
 from control_plane.contracts.release_tuple_record import ReleaseTupleRecord
 from control_plane.release_review import (
     ProductionChangeRequiresPromotion,
+    accepted_release_source,
     build_release_review,
     checklist_digest,
     require_release_approval,
@@ -298,6 +299,31 @@ class ReleaseReviewTests(unittest.TestCase):
         )
         self.assertFalse(self.review().approved)
         self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
+
+    def test_an_unreadable_later_record_does_not_hide_the_accepted_qualification(self) -> None:
+        accepted = decision(self.store)
+        self.store.write_release_review_decision_record(accepted)
+        qualified = self.store.read_deployment_record("deployment-testing-1")
+        self.store.write_deployment_record(
+            qualified.model_copy(update={"source_git_ref": HEAD.upper()[:12]})
+        )
+        for record_id, finished_at in (
+            ("deployment-testing-2", "not a time"),
+            ("deployment-testing-3", "2026-09-23T00:30:00"),
+        ):
+            self.store.write_deployment_record(
+                qualified.model_copy(
+                    update={
+                        "record_id": record_id,
+                        "deploy": qualified.deploy.model_copy(update={"finished_at": finished_at}),
+                    }
+                )
+            )
+        source = accepted_release_source(
+            record_store=self.store, profile=profile(), decision=accepted
+        )
+        self.assertEqual(source.deployment_record_id, "deployment-testing-1")
+        self.assertEqual(source.artifact_id, accepted.checklist.candidate.artifact_id)
 
     def test_changed_notes_or_owner_invalidate_approval(self) -> None:
         self.store.write_release_review_decision_record(decision(self.store))
