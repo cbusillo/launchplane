@@ -34,6 +34,7 @@ from control_plane.contracts.verireel_prod_backup_gate_operation import (
     VeriReelProdBackupGateOperationRecord,
 )
 from control_plane.contracts.odoo_prod_promotion_operation import OdooProdPromotionOperationRecord
+from control_plane.contracts.odoo_prod_rollback_operation import OdooProdRollbackOperationRecord
 from control_plane.guest_capture_credentials import guest_capture_metadata
 from control_plane.odoo_business_hours import BusinessHoursHeld, require_release_window
 from control_plane.storage.postgres import LOCK_NOT_AVAILABLE_SQLSTATE, PostgresRecordStore
@@ -247,15 +248,24 @@ def require_continuable_backup(
     )
     if index is None:
         raise BackupContinuationRefused("backup_continuation_scope_invalid")
-    views = read_client_release_step_views(store=store, profile=profile, decision=decision)
+    views = [
+        view
+        for view in read_client_release_step_views(store=store, profile=profile, decision=decision)
+        if view.kind != "recovery"
+    ]
     later = views[index + 1 :]
     excluded_promotion_id: str = ""
+    recovered_at = ""
     native_context: dict[str, Any] = {}
     if profile.driver_id == "odoo":
         if later and later[0].status != "not_started":
-            from control_plane.client_release_odoo_continuation import require_pre_effect_original
+            from control_plane.client_release_odoo_continuation import (
+                require_continuable_original,
+            )
 
-            original, promotion = require_pre_effect_original(store, profile, decision)
+            original, promotion, recovered_at = require_continuable_original(
+                store, profile, decision
+            )
             if original.operation_id != later[0].operation_id:
                 raise BackupContinuationRefused("later_release_step_already_started")
             excluded_promotion_id = promotion.record_id if promotion is not None else ""
@@ -305,6 +315,8 @@ def require_continuable_backup(
         if error.reason in {"expired", "superseded"}:
             return native_context
         raise BackupContinuationRefused("backup_capture_not_renewable") from error
+    if recovered_at and operation.finished_at <= recovered_at:
+        return native_context
     raise BackupContinuationRefused("backup_capture_still_admissible")
 
 
@@ -354,7 +366,9 @@ def bounded_lock_waits(store: PostgresRecordStore, call: Callable[[], bool]) -> 
 
 
 def _has_continuation_receipt(
-    operation: VeriReelProdBackupGateOperationRecord | OdooProdPromotionOperationRecord,
+    operation: VeriReelProdBackupGateOperationRecord
+    | OdooProdPromotionOperationRecord
+    | OdooProdRollbackOperationRecord,
     review: BackupContinuationReview,
     actor: str,
 ) -> bool:

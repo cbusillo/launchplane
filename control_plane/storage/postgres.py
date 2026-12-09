@@ -18527,6 +18527,71 @@ class PostgresRecordStore(HumanSessionStore):
             ),
         )
 
+    def continue_failed_odoo_recovery_operation(
+        self,
+        *,
+        expected: OdooProdRollbackOperationRecord,
+        resumed: OdooProdRollbackOperationRecord,
+        root: Path,
+        review: BackupContinuationReview,
+        actor: str,
+    ) -> bool:
+        from control_plane.client_release_odoo_continuation import qualify_odoo_continuation
+        from control_plane.client_release_backup_continuation import BackupContinuationRefused
+
+        with self._session_factory() as session:
+            self._bound_continuation_lock_waits(session)
+            self._lock_odoo_stable_lane(
+                session,
+                product=expected.product,
+                context=expected.context,
+                instance=expected.instance,
+            )
+            row = self._locked_release_operation_row(
+                session, LaunchplaneOdooProdRollbackOperationRow, expected.operation_id
+            )
+            if (
+                self._read_payload(model_type=OdooProdRollbackOperationRecord, payload=row.payload)
+                != expected
+            ):
+                return False
+            if (
+                self._active_odoo_stable_lane_operation_owner(
+                    session,
+                    product=expected.product,
+                    context=expected.context,
+                    instance=expected.instance,
+                )
+                is not None
+            ):
+                raise BackupContinuationRefused("odoo_lane_busy")
+            evidence = qualify_odoo_continuation(
+                self,
+                root,
+                expected.product,
+                expected.authorization.release_decision_record_id,
+                review,
+                actor,
+                session=session,
+            )
+            if (
+                evidence.recovery != expected
+                or evidence.digest != review.expected_digest
+                or resumed.previous_attempt != expected
+                or resumed.continuation_digest != evidence.digest
+                or resumed.continuation_actor != actor
+                or resumed.continuation_reason != review.reason
+                or resumed.status != "pending"
+                or resumed.phase != "created"
+                or resumed.attempt != 0
+                or resumed.result is not None
+                or resumed.checkpoints != (expected.checkpoints[0],)
+            ):
+                raise BackupContinuationRefused("backup_continuation_review_changed")
+            self._sync_release_operation_row(row, resumed)
+            session.commit()
+            return True
+
     def continue_pre_effect_odoo_promotion_operation(
         self,
         *,

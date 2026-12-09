@@ -811,6 +811,172 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                     )
                 )
 
+    def written_replacement(
+        self, record_id: str, artifact_id: str, *, passed: bool
+    ) -> Callable[..., OdooStableTargetReplacementApplyResult]:
+        def replace(**kwargs: Any) -> OdooStableTargetReplacementApplyResult:
+            kwargs["provider_effect_checkpoint"](TARGET_REPLACEMENT_FIRST_PROVIDER_WRITE)
+            deployment = _deployment(record_id, artifact_id, passed=passed)
+            deployment.resolved_target = ResolvedTargetEvidence(
+                target_id="fixture-target", target_type="compose", target_name="example-prod"
+            )
+            if passed:
+                deployment.destination_health = HealthcheckEvidence(
+                    verified=True,
+                    status="pass",
+                    urls=("https://fixture.invalid/health",),
+                    timeout_seconds=30,
+                )
+                self.set_prod(artifact_id)
+            self.store.write_deployment_record(deployment)
+            status: Literal["pass", "fail"] = "pass" if passed else "fail"
+            return OdooStableTargetReplacementApplyResult(
+                product=PRODUCT,
+                context=CONTEXT,
+                instance="prod",
+                strategy="recreate-in-place",
+                artifact_id=artifact_id,
+                deployment_record_id=deployment.record_id,
+                deploy_status=status,
+                post_deploy_status=status,
+                health_status="pass" if passed else "skipped",
+                canonical_status="pass" if passed else "skipped",
+                logo_status="pass" if passed else "skipped",
+            )
+
+        return replace
+
+    def run_written_attempt_and_its_recovery(self) -> None:
+        with (
+            self.providers(decision_inputs=True),
+            patch(
+                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
+                side_effect=self.written_replacement(
+                    "fixture-written-deployment", "artifact-testing", passed=False
+                ),
+            ),
+        ):
+            run_odoo_stable_operation_worker_once(
+                record_store=self.store,
+                control_plane_root_path=self.root,
+                lease_owner="fixture-release",
+            )
+        self.written = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+        self.assertEqual(self.written.status, "fail", self.written.error_message)
+        self.assertTrue(odoo_release_wrote_production(self.written))
+        (recovery,) = self.store.list_odoo_prod_rollback_operation_records(product=PRODUCT)
+        self.recovery_id = recovery.operation_id
+        self.run_recovery(passed=False, record_id="fixture-failed-recovery-deployment")
+        self.failed_recovery = self.store.read_odoo_prod_rollback_operation_record(self.recovery_id)
+        self.assertEqual(self.failed_recovery.status, "fail", self.failed_recovery.error_message)
+
+    def run_recovery(self, *, passed: bool, record_id: str) -> None:
+        with (
+            self.providers(decision_inputs=True),
+            patch(
+                "control_plane.workflows.odoo_prod_rollback.execute_odoo_stable_target_replacement_apply",
+                side_effect=self.written_replacement(record_id, "artifact-prod", passed=passed),
+            ),
+        ):
+            run_odoo_stable_operation_worker_once(
+                record_store=self.store,
+                control_plane_root_path=self.root,
+                lease_owner="fixture-recovery",
+            )
+
+    async def reviewed_apply(self, reason: str, operation_id: str) -> None:
+        body: dict[str, object] = {"reason": reason}
+        reviewed = await self.continuation(body)
+        self.assertEqual(reviewed.status_code, 200, reviewed.text)
+        self.assertEqual(reviewed.json()["operation_id"], operation_id)
+        applied = await self.continuation(
+            {**body, "apply": True, "expected_digest": reviewed.json()["review_digest"]}
+        )
+        self.assertEqual(applied.json()["status"], "queued", applied.text)
+
+    async def test_a_written_release_whose_recovery_failed_recovers_then_continues_once(
+        self,
+    ) -> None:
+        await self.continue_after_recovery()
+        with self.providers(decision_inputs=True):
+            self.deliver_continued_promotion()
+
+    async def test_a_continued_release_that_fails_again_gets_its_own_recovery(self) -> None:
+        await self.continue_after_recovery()
+        with (
+            self.providers(decision_inputs=True),
+            patch(
+                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
+                side_effect=self.written_replacement(
+                    "fixture-second-written-deployment", "artifact-testing", passed=False
+                ),
+            ),
+        ):
+            run_odoo_stable_operation_worker_once(
+                record_store=self.store,
+                control_plane_root_path=self.root,
+                lease_owner="fixture-second-release",
+            )
+        recoveries = self.store.list_odoo_prod_rollback_operation_records(product=PRODUCT)
+        self.assertEqual(len(recoveries), 2)
+        second = next(item for item in recoveries if item.operation_id != self.recovery_id)
+        self.assertEqual(second.status, "pending")
+        self.assertEqual(
+            self.store.read_odoo_prod_rollback_operation_record(self.recovery_id).status, "pass"
+        )
+
+    async def continue_after_recovery(self) -> None:
+        self.run_written_attempt_and_its_recovery()
+        self.ready_plan()
+        await self.reviewed_apply("Fictional recovery stopped on a data step", self.recovery_id)
+        resumed = self.store.read_odoo_prod_rollback_operation_record(self.recovery_id)
+        self.assertEqual((resumed.status, resumed.attempt), ("pending", 0))
+        self.assertEqual(resumed.previous_attempt, self.failed_recovery)
+        self.run_recovery(passed=True, record_id="fixture-recovered-deployment")
+        recovered = self.store.read_odoo_prod_rollback_operation_record(self.recovery_id)
+        self.assertEqual(recovered.status, "pass", recovered.error_message)
+        assert self.plan.current_target is not None
+        self.plan = self.plan.model_copy(
+            update={
+                "current_target": self.plan.current_target.model_copy(
+                    update={"runtime_identity_deployment_record_id": "fixture-recovered-deployment"}
+                )
+            }
+        )
+        with self.providers(decision_inputs=True):
+            await self.reviewed_apply("Fictional release continues after recovery", self.backup_id)
+            await asyncio.sleep(1.1)
+            self.capture_backup()
+            self.assertEqual(self.advance(), (self.operation_id,))
+            pending = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+            self.assertEqual(pending.previous_attempt, self.written)
+            self.assertFalse(odoo_release_wrote_production(pending))
+
+    async def test_a_recovery_with_an_unknown_outcome_never_continues(self) -> None:
+        self.run_written_attempt_and_its_recovery()
+        self.store.write_odoo_prod_rollback_operation_record(
+            self.failed_recovery.model_copy(
+                update={
+                    "status": "reconciliation_required",
+                    "phase": self.failed_recovery.checkpoints[-1].phase,
+                    "finished_at": "",
+                    "lease_owner": "",
+                    "lease_expires_at": "",
+                    "heartbeat_at": "",
+                    "result": None,
+                    "error_code": "operation_reconciliation_required",
+                    "error_message": "Fictional lost recovery response.",
+                }
+            )
+        )
+        self.ready_plan()
+        refused = await self.continuation({"reason": "Fictional unknown recovery"})
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(
+            self.store.read_odoo_prod_rollback_operation_record(self.recovery_id).status,
+            "reconciliation_required",
+        )
+
     async def test_one_recapture_continues_the_original_promotion_only_once(self) -> None:
         from tests.test_generic_web_client_release import expired_backup_clock
 

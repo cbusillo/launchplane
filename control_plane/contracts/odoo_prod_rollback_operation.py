@@ -179,6 +179,13 @@ class OdooProdRollbackOperationRecord(BaseModel):
     error_code: str = ""
     error_message: str = ""
     runner_trace_id: str = ""
+    previous_attempt: OdooProdRollbackOperationRecord | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    continuation_digest: str = Field(default="", exclude_if=lambda value: value == "")
+    continuation_actor: str = Field(default="", exclude_if=lambda value: value == "")
+    continuation_reason: str = Field(default="", exclude_if=lambda value: value == "")
+    continued_at: str = Field(default="", exclude_if=lambda value: value == "")
 
     @model_validator(mode="after")
     def _validate_record(self) -> "OdooProdRollbackOperationRecord":
@@ -226,6 +233,39 @@ class OdooProdRollbackOperationRecord(BaseModel):
                 "Only the admin or a Client's release may queue an Odoo prod rollback."
             )
         validate_release_operation_state(self, label="Odoo prod rollback")
+        receipt = (
+            self.continuation_digest,
+            self.continuation_actor,
+            self.continuation_reason,
+            self.continued_at,
+        )
+        previous = self.previous_attempt
+        if previous is None:
+            if any(receipt):
+                raise ValueError("Odoo recovery continuation receipt requires its failed original.")
+        elif (
+            previous.status != "fail"
+            or not all(receipt)
+            or any(
+                getattr(previous, name) != getattr(self, name)
+                for name in (
+                    "operation_id",
+                    "product",
+                    "context",
+                    "instance",
+                    "idempotency_key",
+                    "idempotency_scope",
+                    "request_fingerprint",
+                    "request",
+                    "target",
+                    "authorization",
+                    "created_at",
+                )
+            )
+        ):
+            raise ValueError(
+                "Odoo recovery continuation must retain its exact failed original and receipt."
+            )
         return self
 
 

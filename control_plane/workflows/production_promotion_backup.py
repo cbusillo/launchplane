@@ -271,6 +271,11 @@ def require_production_promotion_backup(
             continue
         if promotion_is_temporary_admission_refusal(promotion):
             continue
+        consumed_snapshot = promotion.backup_gate.evidence.get(
+            "infrastructure_snapshot_name"
+        ) or promotion.backup_gate.evidence.get("snapshot_name")
+        if consumed_snapshot and consumed_snapshot != evidence.get("snapshot_name"):
+            continue
         if backup_record_id in (
             promotion.backup_gate.evidence.get("backup_record_id"),
             promotion.backup_gate.evidence.get("infrastructure_backup_record_id"),

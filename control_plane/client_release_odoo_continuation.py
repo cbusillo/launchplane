@@ -40,12 +40,15 @@ from control_plane.contracts.odoo_stable_target_replacement import (
     OdooStableTargetReplacementRequest,
 )
 from control_plane.contracts.promotion_record import PromotionRecord
-from control_plane.contracts.deployment_record import DeploymentRecord
+from control_plane.contracts.deployment_record import DeploymentRecord, deployment_record_passed
 from control_plane.contracts.release_review import ReleaseReviewDecisionRecord
 from control_plane.contracts.product_profile_record import LaunchplaneProductProfileRecord
 from control_plane.odoo_business_hours import require_release_window
+from control_plane.contracts.odoo_prod_rollback_operation import OdooProdRollbackOperationRecord
 from control_plane.odoo_release_recovery import (
+    odoo_release_recovery_allows,
     odoo_release_wrote_production,
+    read_odoo_release_recovery,
     require_odoo_release_recovery_pin,
 )
 from control_plane.service_deploy_drain import admission_paused_in, read_status
@@ -78,6 +81,7 @@ class OdooContinuationEvidence:
     observation: OdooContinuationObservation | None = None
     recapture: VeriReelProdBackupGateOperationRecord | None = None
     recapture_backup: BackupGateRecord | None = None
+    recovery: OdooProdRollbackOperationRecord | None = None
 
 
 def require_pre_effect_original(
@@ -203,6 +207,121 @@ def require_pre_effect_original(
         raise BackupContinuationRefused("odoo_original_receipt_mismatch")
     require_odoo_release_recovery_pin(store, operation)
     return operation, promotion
+
+
+def _written_release_promotion(
+    store: PostgresRecordStore,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+) -> OdooProdPromotionOperationRecord | None:
+    steps = client_release_steps(decision.release_start)
+    views = [
+        view
+        for view in read_client_release_step_views(store=store, profile=profile, decision=decision)
+        if view.kind != "recovery"
+    ]
+    index = next((i for i, view in enumerate(views) if view.status != "pass"), len(views))
+    if (
+        decision.decision != "accepted"
+        or profile.driver_id != "odoo"
+        or index >= len(steps)
+        or steps[index].kind != "promote"
+        or index == 0
+        or len(views) != len(steps)
+        or any(view.status != "not_started" for view in views[index + 1 :])
+    ):
+        return None
+    operation = store.read_odoo_prod_promotion_operation_record(
+        client_release_step_operation_id(profile=profile, decision=decision, step=steps[index])
+    )
+    if (
+        operation.status != "fail"
+        or operation.phase != "failed"
+        or operation.cancellation is not None
+        or operation.result is None
+        or not operation.result.promotion_record_id
+        or not odoo_release_wrote_production(operation)
+        or not client_release_grant_allows(store, operation.authorization)
+    ):
+        return None
+    return operation
+
+
+def failed_release_recovery(
+    store: PostgresRecordStore,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+) -> tuple[OdooProdPromotionOperationRecord, OdooProdRollbackOperationRecord] | None:
+    operation = _written_release_promotion(store, profile, decision)
+    recovery = read_odoo_release_recovery(store, operation) if operation is not None else None
+    if (
+        operation is None
+        or recovery is None
+        or recovery.status != "fail"
+        or recovery.phase != "failed"
+        or not recovery.finished_at
+        or recovery.result is None
+        or recovery.cancellation is not None
+        or not odoo_release_recovery_allows(store, recovery)
+    ):
+        return None
+    try:
+        require_odoo_release_recovery_pin(store, operation)
+    except (FileNotFoundError, KeyError, ValueError) as error:
+        raise BackupContinuationRefused("odoo_recovery_target_unavailable") from error
+    return operation, recovery
+
+
+def _recovered_deployment_id(
+    store: PostgresRecordStore, operation: OdooProdPromotionOperationRecord
+) -> str:
+    for attempt in (operation, operation.previous_attempt):
+        if attempt is not None and odoo_release_wrote_production(attempt):
+            recovery = read_odoo_release_recovery(store, attempt)
+            if recovery is not None and recovery.status == "pass" and recovery.result is not None:
+                return recovery.result.deployment_record_id
+    return ""
+
+
+def require_recovered_original(
+    store: PostgresRecordStore,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+) -> tuple[OdooProdPromotionOperationRecord, PromotionRecord, OdooProdRollbackOperationRecord]:
+    operation = _written_release_promotion(store, profile, decision)
+    recovery = read_odoo_release_recovery(store, operation) if operation is not None else None
+    if (
+        operation is None
+        or operation.result is None
+        or recovery is None
+        or recovery.status != "pass"
+        or recovery.result is None
+        or recovery.result.rollback_status != "pass"
+        or recovery.result.artifact_id != decision.checklist.production.artifact_id
+        or not recovery.result.deployment_record_id
+    ):
+        raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
+    require_odoo_release_recovery_pin(store, operation)
+    return operation, store.read_promotion_record(operation.result.promotion_record_id), recovery
+
+
+def require_continuable_original(
+    store: PostgresRecordStore,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+) -> tuple[OdooProdPromotionOperationRecord, PromotionRecord | None, str]:
+    """The original promotion, and when its production write was recovered, when."""
+    try:
+        operation, promotion = require_pre_effect_original(store, profile, decision)
+    except BackupContinuationRefused as refusal:
+        try:
+            operation, written_promotion, recovery = require_recovered_original(
+                store, profile, decision
+            )
+        except BackupContinuationRefused:
+            raise refusal from None
+        return operation, written_promotion, recovery.finished_at
+    return operation, promotion, ""
 
 
 def _require_stopped_at_logical_backup(
@@ -342,12 +461,25 @@ def qualify_odoo_continuation(
         else read_status(store).get("admission_paused")
     ):
         raise BackupContinuationRefused("service_deploy_draining")
+    if failed := failed_release_recovery(store, profile, decision):
+        written, recovery = failed
+        digest = nonvalidating_compact_sorted_json_sha256(
+            {
+                "operation": written.model_dump(mode="json"),
+                "recovery": recovery.model_dump(mode="json"),
+                "profile": profile.model_dump(mode="json"),
+                "decision": decision.model_dump(mode="json"),
+                "actor": actor,
+                "reason": review.reason,
+            }
+        )
+        return OdooContinuationEvidence(written, None, digest, recovery=recovery)
     if observed is None:
         _require_current_release(store, root, profile, decision)
         require_release_window(
             store=store, profile=profile, decision=decision, control_plane_root=root
         )
-    operation, promotion = require_pre_effect_original(store, profile, decision)
+    operation, promotion, recovered_at = require_continuable_original(store, profile, decision)
     promotion_record_id = promotion.record_id if promotion is not None else ""
     try:
         backup = require_production_promotion_backup(
@@ -362,6 +494,8 @@ def qualify_odoo_continuation(
     except BackupCaptureNotAdmissible as error:
         if error.reason not in {"expired", "superseded"}:
             raise
+        return _recapture_evidence(store, profile, decision, operation, promotion, review, actor)
+    if recovered_at and backup.evidence.get("independent_backup_finished_at", "") <= recovered_at:
         return _recapture_evidence(store, profile, decision, operation, promotion, review, actor)
     if observed is None:
         admission = admit_odoo_prod_promotion_run(
@@ -460,6 +594,22 @@ def qualified_current_odoo_target(
     baseline = store.read_deployment_record(
         operation.checkpoints[0].evidence["recovery_deployment_record_id"]
     )
+    recovered = _recovered_deployment_id(store, operation)
+    if (
+        target is not None
+        and recovered
+        and target.runtime_identity_deployment_record_id == recovered
+    ):
+        restored = store.read_deployment_record(recovered)
+        if (
+            not deployment_record_passed(restored)
+            or restored.artifact_identity is None
+            or baseline.artifact_identity is None
+            or restored.artifact_identity.artifact_id != baseline.artifact_identity.artifact_id
+            or (restored.context, restored.instance) != (baseline.context, baseline.instance)
+        ):
+            raise BackupContinuationRefused("odoo_current_target_or_plan_changed")
+        baseline = restored
     deployed = baseline.deployed_target
     if (
         plan.plan_status != "ready"
@@ -511,10 +661,15 @@ def continue_release_odoo_promotion(
     actor: str,
     trace_id: str,
 ) -> BackupContinuationResult:
-    receipts: list[OdooProdPromotionOperationRecord | VeriReelProdBackupGateOperationRecord] = []
+    receipts: list[
+        OdooProdPromotionOperationRecord
+        | VeriReelProdBackupGateOperationRecord
+        | OdooProdRollbackOperationRecord
+    ] = []
     if review.apply:
         receipts.extend(store.list_odoo_prod_promotion_operation_records(product=product))
         receipts.extend(_release_backup_operations(store, product, decision_record_id))
+        receipts.extend(store.list_odoo_prod_rollback_operation_records(product=product))
     for operation in receipts:
         authorization = operation.authorization
         if (
@@ -530,7 +685,7 @@ def continue_release_odoo_promotion(
                 status="replayed",
             )
     evidence = qualify_odoo_continuation(store, root, product, decision_record_id, review, actor)
-    operation_id = (evidence.recapture or evidence.operation).operation_id
+    operation_id = (evidence.recapture or evidence.recovery or evidence.operation).operation_id
     if review.apply:
         if review.expected_digest != evidence.digest:
             raise BackupContinuationRefused("backup_continuation_review_changed")
@@ -554,8 +709,24 @@ def continue_release_odoo_promotion(
                 ),
             )
             current_receipt: (
-                OdooProdPromotionOperationRecord | VeriReelProdBackupGateOperationRecord
+                OdooProdPromotionOperationRecord
+                | VeriReelProdBackupGateOperationRecord
+                | OdooProdRollbackOperationRecord
             ) = store.read_verireel_prod_backup_gate_operation_record(operation_id)
+        elif evidence.recovery is not None:
+            failed_recovery = evidence.recovery
+            resumed_recovery = _resumed_recovery(failed_recovery, evidence.digest, review, actor)
+            continued = bounded_lock_waits(
+                store,
+                lambda: store.continue_failed_odoo_recovery_operation(
+                    expected=failed_recovery,
+                    resumed=resumed_recovery,
+                    root=root,
+                    review=review,
+                    actor=actor,
+                ),
+            )
+            current_receipt = store.read_odoo_prod_rollback_operation_record(operation_id)
         else:
             continued = _continue_promotion(store, root, evidence, review, actor)
             current_receipt = store.read_odoo_prod_promotion_operation_record(operation_id)
@@ -601,6 +772,38 @@ def _release_backup_operations(
         except FileNotFoundError:
             continue
     return operations
+
+
+def _resumed_recovery(
+    recovery: OdooProdRollbackOperationRecord,
+    digest: str,
+    review: BackupContinuationReview,
+    actor: str,
+) -> OdooProdRollbackOperationRecord:
+    now = utc_now_timestamp()
+    resumed = recovery.model_copy(
+        update={
+            "previous_attempt": recovery,
+            "continuation_digest": digest,
+            "continuation_actor": actor,
+            "continuation_reason": review.reason,
+            "continued_at": now,
+            "status": "pending",
+            "phase": "created",
+            "updated_at": now,
+            "started_at": "",
+            "finished_at": "",
+            "lease_owner": "",
+            "lease_expires_at": "",
+            "heartbeat_at": "",
+            "result": None,
+            "error_code": "",
+            "error_message": "",
+            "attempt": 0,
+            "checkpoints": (recovery.checkpoints[0],),
+        }
+    )
+    return OdooProdRollbackOperationRecord.model_validate(resumed.model_dump(mode="json"))
 
 
 def _continue_promotion(
@@ -664,7 +867,7 @@ def resume_recaptured_odoo_promotion(
     ):
         return ""
     try:
-        original, _promotion = require_pre_effect_original(store, profile, decision)
+        original, _promotion, _recovered_at = require_continuable_original(store, profile, decision)
     except BackupContinuationRefused:
         return ""
     archived = backup_operation.previous_attempt
