@@ -37,6 +37,8 @@ from control_plane.contracts.promotion_record import ReleaseStatus
 from control_plane.contracts.runtime_identity import RuntimeIdentity
 from control_plane.github_response_headers import GitHubResponseHeadersObserver
 from control_plane.github_response_headers import notify_github_quota_response_headers
+from control_plane.github_response_headers import normalized_github_quota_response_headers
+from control_plane.merge_train_provider_failure import provider_failure
 from control_plane.github_request_timing import (
     timed_github_request,
     record_github_response,
@@ -337,8 +339,25 @@ def github_api_request(
             payload = json.loads(response_text) if response_text.strip() else None
             record_github_graphql_cost(payload)
             return payload
-    except (HTTPError, URLError, OSError, json.JSONDecodeError) as exc:
+    except HTTPError as exc:
+        _log_github_refusal(method=method, path=path, error=exc)
         raise click.ClickException(f"GitHub API request failed for {path}: {exc}") from exc
+    except (URLError, OSError, json.JSONDecodeError) as exc:
+        raise click.ClickException(f"GitHub API request failed for {path}: {exc}") from exc
+
+
+def _log_github_refusal(*, method: str, path: str, error: HTTPError) -> None:
+    evidence = provider_failure(error)
+    logging.getLogger(__name__).warning(
+        "GitHub refused %s %s: status=%s cause=%s secondary_rate_limit=%s headers=%s error=%s",
+        method.upper(),
+        path.split("?", 1)[0],
+        evidence.status_code,
+        evidence.cause,
+        evidence.secondary_rate_limited,
+        json.dumps(normalized_github_quota_response_headers(error.headers), sort_keys=True),
+        type(error).__name__,
+    )
 
 
 def _github_comment_url(comment_payload: dict[str, object]) -> str:

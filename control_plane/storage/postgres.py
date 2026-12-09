@@ -1069,6 +1069,14 @@ class _PayloadRow(Protocol):
     payload: PayloadDict
 
 
+def _later_timestamp(scheduled: str, requested: str) -> str:
+    if parse_launchplane_mutation_timestamp(
+        requested, field_name="next_attempt_at"
+    ) > parse_launchplane_mutation_timestamp(scheduled, field_name="next_attempt_at"):
+        return requested
+    return scheduled
+
+
 def _string_value(value: Any) -> str:
     return str(value)
 
@@ -9059,9 +9067,12 @@ class PostgresRecordStore(HumanSessionStore):
                         300,
                         5 * (2 ** min(max(current_record.attempt - 1, 0), 6)),
                     )
-                    next_updates["next_attempt_at"] = self._mutation_lease_expiry(
-                        observed_at=observed_at,
-                        lease_seconds=retry_seconds,
+                    next_updates["next_attempt_at"] = _later_timestamp(
+                        self._mutation_lease_expiry(
+                            observed_at=observed_at,
+                            lease_seconds=retry_seconds,
+                        ),
+                        record.next_attempt_at,
                     )
             else:
                 next_updates["state"] = "running"

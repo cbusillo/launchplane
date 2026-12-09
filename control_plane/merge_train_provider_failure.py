@@ -15,6 +15,7 @@ class ProviderFailure:
     cause: str | None = None
     retryable: bool = False
     rate_limited: bool = False
+    secondary_rate_limited: bool = False
     status_code: int | None = None
     remaining: str = ""
     retry_after: str = ""
@@ -57,16 +58,7 @@ def provider_failure(error: BaseException) -> ProviderFailure:
             headers = current.headers
             remaining = headers.get("x-ratelimit-remaining", "") if headers else ""
             retry_after = headers.get("retry-after", "") if headers else ""
-            secondary = False
-            if current.code == 403 and remaining != "0" and not retry_after:
-                try:
-                    payload = json.loads(current.read(4096))
-                    message = payload.get("message") if isinstance(payload, dict) else None
-                    secondary = (
-                        isinstance(message, str) and "secondary rate limit" in message.casefold()
-                    )
-                except (OSError, TypeError, ValueError):
-                    pass
+            secondary = current.code in {403, 429} and _says_secondary_rate_limit(current)
             limited = current.code == 429 or (
                 current.code == 403 and (remaining == "0" or bool(retry_after) or secondary)
             )
@@ -85,6 +77,7 @@ def provider_failure(error: BaseException) -> ProviderFailure:
                 cause=cause,
                 retryable=limited or current.code >= 500,
                 rate_limited=limited,
+                secondary_rate_limited=secondary,
                 status_code=current.code,
                 remaining=remaining,
                 retry_after=retry_after,
@@ -100,3 +93,15 @@ def provider_failure(error: BaseException) -> ProviderFailure:
         if network
         else ProviderFailure()
     )
+
+
+def _says_secondary_rate_limit(error: HTTPError) -> bool:
+    try:
+        payload = json.loads(error.read(4096))
+    except (OSError, TypeError, ValueError):
+        return False
+    message = payload.get("message") if isinstance(payload, dict) else None
+    if not isinstance(message, str):
+        return False
+    folded = message.casefold()
+    return "secondary rate limit" in folded or "abuse detection" in folded

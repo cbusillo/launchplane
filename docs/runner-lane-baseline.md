@@ -111,10 +111,15 @@ always-step or `--cleanup-only`. The queued tenant job can still be waiting whil
 its launcher is failed; the operations record is the failure signal, not a claim
 that the tenant test ran. A failed launcher prints the service's HTTP status,
 error code, trace id and stage.
-If dispatch failed before any launcher run existed, correct the reported
-dispatch failure, then cancel and **Re-run all jobs** on the tenant workflow.
-That explicit new workflow attempt has new job identities. Never delete the
-original outbox row, change its marker or blindly retry an unknown dispatch.
+A dispatch that GitHub refuses with a rate limit waits for the later of its
+`retry-after`, its `x-ratelimit-reset` and a floor that doubles from one minute
+with each attempt; each refusal logs its status, quota headers and error class.
+A dispatch that failed before recording its provider marker sent nothing, so the
+scan relaunches it on the same schedule as a failed launcher while the job is
+queued. After those relaunches, correct the reported dispatch failure, then
+cancel and **Re-run all jobs** on the tenant workflow. That explicit new
+workflow attempt has new job identities. Never delete the original outbox row,
+change its marker or blindly retry an unknown dispatch.
 
 The lifecycle executor builds the same-source recipe, creates one fresh
 container with private filesystem and Docker configuration, and supplies the

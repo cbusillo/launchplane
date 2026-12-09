@@ -241,6 +241,64 @@ class LifecycleWorkflowSourceTests(TestCase):
         )
         store.enqueue_outbox_delivery_with_idempotency.assert_not_called()
 
+    def test_only_a_dispatch_that_failed_before_its_provider_marker_is_relaunched(self) -> None:
+        request = AddonRunnerRequest(repository="example/repo", run_id=12, run_attempt=1, job_id=35)
+        original = service._addon_runner_delivery(request, "example/control", "refs/heads/main")
+        queued_job = build_runner_queue_wait_job(
+            github_id=35,
+            run_id=12,
+            repository="example/repo",
+            workflow_name="Build",
+            job_name="addon-validation",
+            status="queued",
+            labels=("self-hosted", "lp-addon-12-1"),
+        )
+        reader = Mock()
+        reader.read_runner_queue_wait.side_effect = lambda *, workflow_status, **_: SimpleNamespace(
+            jobs=(queued_job,) if workflow_status == "queued" else ()
+        )
+        for marker, expected in (("", (original.delivery_id,)), ("possible-dispatch", ())):
+            with self.subTest(marker=marker):
+                stored = {
+                    original.delivery_id: original.model_copy(
+                        update={
+                            "state": "failed",
+                            "error_code": "max_attempts_exhausted",
+                            "provider_operation_key": marker,
+                        }
+                    )
+                }
+                store: Any = Mock()
+                store.list_product_profile_records.return_value = (
+                    SimpleNamespace(is_active=True, repository="example/repo"),
+                )
+                store.list_outbox_delivery_records.return_value = ()
+                store.read_outbox_delivery_record.side_effect = lambda delivery_id: stored[
+                    delivery_id
+                ]
+                store.write_outbox_delivery_record.side_effect = lambda written: stored.update(
+                    {written.delivery_id: written}
+                )
+                with (
+                    patch.object(
+                        service, "read_active_authz_policy_record", return_value=self.policy()
+                    ),
+                    patch.object(
+                        service,
+                        "runner_lifecycle_token",
+                        return_value=nullcontext(SimpleNamespace(token=installation_token())),
+                    ),
+                    patch.object(service, "GitHubRunnerQueueWaitReader", return_value=reader),
+                    patch.object(service, "read_addon_job", return_value={"status": "queued"}),
+                ):
+                    dispatched = service.request_addon_runner_containers(
+                        store, control_plane_root=Path(".")
+                    )
+                self.assertEqual(dispatched, expected)
+                self.assertEqual(
+                    stored[original.delivery_id].state, "pending" if expected else "failed"
+                )
+
     def test_a_missing_recipe_does_not_block_another_job_and_existing_dispatch_is_reused(
         self,
     ) -> None:
