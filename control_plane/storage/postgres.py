@@ -1100,6 +1100,7 @@ order by a.pid limit 50
 
 def _log_continuation_lock_holders(session: Any) -> None:
     try:
+        session.execute(text("SET LOCAL statement_timeout = '2s'"))
         rows = [dict(row._mapping) for row in session.execute(text(_CONTINUATION_LOCK_HOLDERS_SQL))]
         session.rollback()
     except SQLAlchemyError as error:
@@ -8351,6 +8352,20 @@ class PostgresRecordStore(HumanSessionStore):
             session.rollback()
             _log_continuation_lock_holders(session)
             raise BackupContinuationRefused("backup_continuation_busy") from error
+
+    @contextmanager
+    def _held_continuation_session(self, session: Any) -> Iterator[None]:
+        context = self._disposable_authority_context
+        outer = (
+            getattr(context, "observation_read_session", None),
+            getattr(context, "session", None),
+        )
+        context.observation_read_session = session
+        context.session = session
+        try:
+            yield
+        finally:
+            context.observation_read_session, context.session = outer
 
     def _begin_serialized_write(self, session: Any) -> None:
         if self.database_url.startswith("sqlite"):
@@ -18601,9 +18616,7 @@ class PostgresRecordStore(HumanSessionStore):
             is not None
         ):
             raise BackupContinuationRefused("odoo_lane_busy")
-        outer = getattr(self._disposable_authority_context, "observation_read_session", None)
-        self._disposable_authority_context.observation_read_session = session
-        try:
+        with self._held_continuation_session(session):
             evidence = qualify_odoo_continuation(
                 self,
                 root,
@@ -18614,8 +18627,6 @@ class PostgresRecordStore(HumanSessionStore):
                 observed=observed,
                 session=session,
             )
-        finally:
-            self._disposable_authority_context.observation_read_session = outer
         if (
             evidence.recapture is not None
             or evidence.operation != expected
@@ -19510,16 +19521,12 @@ class PostgresRecordStore(HumanSessionStore):
             or resumed.phase != "created"
         ):
             return False
-        outer = getattr(self._disposable_authority_context, "observation_read_session", None)
-        self._disposable_authority_context.observation_read_session = session
-        try:
+        with self._held_continuation_session(session):
             if (
                 require_continuable_backup(self, expected, expected_backup)
                 != expected_native_context
             ):
                 raise BackupContinuationRefused("backup_continuation_review_changed")
-        finally:
-            self._disposable_authority_context.observation_read_session = outer
         pending_backup = expected_backup.model_copy(
             update={"status": "pending", "evidence": {}, "created_at": resumed.updated_at}
         )

@@ -454,10 +454,10 @@ def continue_release_odoo_promotion(
     actor: str,
     trace_id: str,
 ) -> BackupContinuationResult:
-    receipts: list[OdooProdPromotionOperationRecord | VeriReelProdBackupGateOperationRecord] = [
-        *store.list_odoo_prod_promotion_operation_records(product=product),
-        *store.list_verireel_prod_backup_gate_operation_records(),
-    ]
+    receipts: list[OdooProdPromotionOperationRecord | VeriReelProdBackupGateOperationRecord] = []
+    if review.apply:
+        receipts.extend(store.list_odoo_prod_promotion_operation_records(product=product))
+        receipts.extend(_release_backup_operations(store, product, decision_record_id))
     for operation in receipts:
         authorization = operation.authorization
         if (
@@ -514,6 +514,31 @@ def continue_release_odoo_promotion(
         review_digest=evidence.digest,
         status="queued" if review.apply else "ready",
     )
+
+
+def _release_backup_operations(
+    store: PostgresRecordStore, product: str, decision_record_id: str
+) -> list[VeriReelProdBackupGateOperationRecord]:
+    try:
+        decision = store.read_release_review_decision_record(
+            product=product, record_id=decision_record_id
+        )
+        profile = store.read_product_profile_record(product)
+    except FileNotFoundError:
+        return []
+    operations = []
+    for step in client_release_steps(decision.release_start):
+        if step.kind != "backup":
+            continue
+        try:
+            operations.append(
+                store.read_verireel_prod_backup_gate_operation_record(
+                    client_release_step_operation_id(profile=profile, decision=decision, step=step)
+                )
+            )
+        except FileNotFoundError:
+            continue
+    return operations
 
 
 def _continue_promotion(
@@ -579,7 +604,8 @@ def resume_recaptured_odoo_promotion(
     if (
         not original.finished_at
         or not archived.finished_at
-        or (archived.finished_at > original.finished_at)
+        or archived.finished_at > original.finished_at
+        or original.continued_at >= backup_operation.continued_at
     ):
         return ""
     review = BackupContinuationReview(reason=backup_operation.continuation_reason)

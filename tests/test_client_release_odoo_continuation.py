@@ -237,6 +237,28 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         self.assertIsNone(self.failed.result)
         self.assertEqual(self.failed.checkpoints[-1].phase, "promotion_started")
 
+    def deliver_continued_promotion(self) -> None:
+        with patch(
+            "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
+            side_effect=self.deploy,
+        ) as dispatch:
+            progressed = run_odoo_stable_operation_worker_once(
+                record_store=self.store,
+                control_plane_root_path=self.root,
+                lease_owner="fixture-continuation",
+            )
+            self.assertTrue(progressed.terminal_write_committed)
+            self.assertEqual(dispatch.call_count, 1)
+        completed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+        self.assertEqual(completed.status, "pass", completed.error_message)
+        run = read_client_release_run(
+            store=self.store,
+            profile=self.store.read_product_profile_record(PRODUCT),
+            decision=self.accepted,
+        )
+        assert run is not None
+        self.assertEqual(run.state, "passed")
+
     def ready_plan(self) -> None:
         self.plan = self.plan.model_copy(
             update={
@@ -394,26 +416,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.assertEqual(pending.previous_attempt, self.failed)
             self.assertIsNone(pending.previous_promotion)
             self.assertEqual(pending.authorization, self.original.authorization)
-            with patch(
-                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
-                side_effect=self.deploy,
-            ) as dispatch:
-                progressed = run_odoo_stable_operation_worker_once(
-                    record_store=self.store,
-                    control_plane_root_path=self.root,
-                    lease_owner="fixture-continuation",
-                )
-                self.assertTrue(progressed.terminal_write_committed)
-                self.assertEqual(dispatch.call_count, 1)
-            completed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
-            self.assertEqual(completed.status, "pass", completed.error_message)
-            run = read_client_release_run(
-                store=self.store,
-                profile=self.store.read_product_profile_record(PRODUCT),
-                decision=self.accepted,
-            )
-            assert run is not None
-            self.assertEqual(run.state, "passed")
+            self.deliver_continued_promotion()
             replayed = await self.continuation(body)
             self.assertEqual(replayed.json()["status"], "replayed")
 
@@ -446,28 +449,31 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.assertEqual(pending.status, "pending")
             self.assertEqual(pending.previous_attempt, self.failed)
             self.assertEqual(pending.authorization, self.original.authorization)
-            with patch(
-                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
-                side_effect=self.deploy,
-            ) as dispatch:
-                progressed = run_odoo_stable_operation_worker_once(
-                    record_store=self.store,
-                    control_plane_root_path=self.root,
-                    lease_owner="fixture-continuation",
-                )
-                self.assertTrue(progressed.terminal_write_committed)
-                self.assertEqual(dispatch.call_count, 1)
-            completed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
-            self.assertEqual(completed.status, "pass", completed.error_message)
-            run = read_client_release_run(
-                store=self.store,
-                profile=self.store.read_product_profile_record(PRODUCT),
-                decision=self.accepted,
-            )
-            assert run is not None
-            self.assertEqual(run.state, "passed")
+            self.deliver_continued_promotion()
             replayed = await self.continuation(body)
             self.assertEqual(replayed.json()["status"], "replayed")
+
+    async def test_one_recapture_continues_the_original_promotion_only_once(self) -> None:
+        from tests.test_generic_web_client_release import expired_backup_clock
+
+        self.fail_before_result()
+        with self.providers():
+            self.ready_plan()
+            body: dict[str, object] = {"reason": "Fictional backup aged out"}
+            with expired_backup_clock(self.store, self.backup_id):
+                reviewed = await self.continuation(body)
+                applied = await self.continuation(
+                    {**body, "apply": True, "expected_digest": reviewed.json()["review_digest"]}
+                )
+                self.assertEqual(applied.json()["status"], "queued", applied.text)
+            self.capture_backup()
+            self.assertEqual(self.advance(), (self.operation_id,))
+            self.fail_before_result()
+            self.assertEqual(self.advance(), ())
+            self.assertEqual(
+                self.store.read_odoo_prod_promotion_operation_record(self.operation_id).status,
+                "fail",
+            )
 
     async def test_apply_makes_no_live_or_second_connection_reads_under_its_locks(self) -> None:
         self.fail_before_result()
@@ -508,7 +514,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                 stack.enter_context(
                     patch.object(store, "continue_pre_effect_odoo_promotion_operation", continuing)
                 )
-                for name in (
+                for target in (
                     "read_status",
                     "_require_current_release",
                     "require_release_window",
@@ -516,7 +522,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                     "qualified_current_odoo_target",
                 ):
                     stack.enter_context(
-                        patch.object(client_release_odoo_continuation, name, watched(name))
+                        patch.object(client_release_odoo_continuation, target, watched(target))
                     )
                 applied = await self.continuation(body)
         self.assertEqual(applied.json()["status"], "queued", applied.text)
@@ -1023,6 +1029,33 @@ class OdooAcceptedContinuationPostgresTests(OdooAcceptedContinuationTests):
                 policy=policy,
             )
         )
+
+    async def test_apply_completes_when_its_checks_read_the_published_testing_copy(self) -> None:
+        from control_plane import client_release
+        from control_plane.testing_publication_storage import read_snapshot
+
+        real_release_version = client_release.release_version
+
+        def through_published_copy(**kwargs: Any) -> Any:
+            try:
+                read_snapshot(self.store, product=PRODUCT, context=CONTEXT)
+            except (FileNotFoundError, KeyError, ValueError):
+                pass
+            return real_release_version(**kwargs)
+
+        self.fail_before_result()
+        with self.providers():
+            body = await self.reviewed_body()
+            responses: list[Response] = []
+            with patch.object(client_release, "release_version", through_published_copy):
+                caller = threading.Thread(
+                    target=lambda: responses.append(asyncio.run(self.continuation(body))),
+                    daemon=True,
+                )
+                caller.start()
+                caller.join(timeout=60)
+        self.assertEqual(len(responses), 1, "the apply waited on its own authority lock")
+        self.assertEqual(responses[0].json()["status"], "queued", responses[0].text)
 
     async def test_apply_refuses_busy_instead_of_waiting_on_a_held_lane(self) -> None:
         self.fail_before_result()

@@ -1492,8 +1492,8 @@ draining, and compares the original operation before committing.
 Review and Apply make their live GitHub, calendar and provider reads once,
 before taking any lock. Apply's locked step then only compares database facts
 (acceptance, original operation, recovery pin, drain state, backup freshness and
-use) against that observation, on its own connection. Its locks wait at most five
-seconds; on expiry it refuses with `backup_continuation_busy`, changes nothing,
+use) against that observation, on its own connection, and nested checks reuse that connection and its held
+locks. Each lock wait lasts at most five seconds; on expiry it refuses with `backup_continuation_busy`, changes nothing,
 and logs the PostgreSQL lock holders as `continuation_lock_timeout`. That record
 shows database holders only, not the holders' Python stacks.
 
