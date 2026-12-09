@@ -239,9 +239,12 @@ class OdooProdPromotionOperationRecord(BaseModel):
             previous = self.previous_attempt
             if (
                 previous.status != "fail"
-                or previous.result is None
-                or self.previous_promotion is None
-                or previous.result.promotion_record_id != self.previous_promotion.record_id
+                or (previous.result is None) != (self.previous_promotion is None)
+                or (
+                    previous.result is not None
+                    and self.previous_promotion is not None
+                    and previous.result.promotion_record_id != self.previous_promotion.record_id
+                )
                 or any(
                     getattr(previous, name) != getattr(self, name)
                     for name in (

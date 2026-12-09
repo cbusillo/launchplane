@@ -7,7 +7,12 @@ from fastapi import FastAPI
 from httpx2 import Response
 from control_plane.storage.postgres import PostgresRecordStore
 from control_plane.contracts.odoo_prod_promotion_operation import OdooProdPromotionCheckpoint
-from control_plane.contracts.promotion_record import HealthcheckEvidence
+from control_plane.contracts.promotion_record import (
+    ArtifactIdentityReference,
+    BackupGateEvidence,
+    HealthcheckEvidence,
+    PromotionRecord,
+)
 from control_plane.workflows.odoo_stable_target_replacement import (
     TARGET_REPLACEMENT_FIRST_PROVIDER_WRITE,
 )
@@ -18,6 +23,8 @@ from control_plane.service_deploy_drain import prepare as prepare_drain
 from tests.test_client_release import _deployment
 from tests.test_release_review import decision
 import unittest
+
+import click
 from unittest.mock import patch
 
 from control_plane.client_release import read_client_release_run
@@ -199,6 +206,25 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         )
         self.assertFalse(self.promotion.deployment_record_id)
 
+    def fail_before_result(self) -> None:
+        with (
+            self.providers(),
+            patch(
+                "control_plane.workflows.odoo_prod_promotion.require_release_approval",
+                side_effect=click.ClickException("Reading this release's changes failed."),
+            ),
+        ):
+            result = run_odoo_stable_operation_worker_once(
+                record_store=self.store,
+                control_plane_root_path=self.root,
+                lease_owner="fixture-release",
+            )
+        self.assertTrue(result.terminal_write_committed)
+        self.failed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+        self.assertEqual(self.failed.status, "fail", self.failed.error_message)
+        self.assertIsNone(self.failed.result)
+        self.assertEqual(self.failed.checkpoints[-1].phase, "promotion_started")
+
     def ready_plan(self) -> None:
         self.plan = self.plan.model_copy(
             update={
@@ -339,6 +365,98 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.assertEqual(replayed.json()["status"], "replayed")
             self.assertEqual(
                 self.store.read_odoo_prod_promotion_operation_record(self.operation_id), completed
+            )
+
+    async def test_promotion_stopped_before_its_result_continues_the_same_acceptance(
+        self,
+    ) -> None:
+        self.fail_before_result()
+        self.assertEqual(self.advance(), ())
+        with self.providers():
+            body = await self.reviewed_body()
+            applied = await self.continuation(body)
+            self.assertEqual(applied.status_code, 200, applied.text)
+            self.assertEqual(applied.json()["status"], "queued")
+            pending = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+            self.assertEqual(pending.status, "pending")
+            self.assertEqual(pending.previous_attempt, self.failed)
+            self.assertIsNone(pending.previous_promotion)
+            self.assertEqual(pending.authorization, self.original.authorization)
+            with patch(
+                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
+                side_effect=self.deploy,
+            ) as dispatch:
+                progressed = run_odoo_stable_operation_worker_once(
+                    record_store=self.store,
+                    control_plane_root_path=self.root,
+                    lease_owner="fixture-continuation",
+                )
+                self.assertTrue(progressed.terminal_write_committed)
+                self.assertEqual(dispatch.call_count, 1)
+            completed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+            self.assertEqual(completed.status, "pass", completed.error_message)
+            run = read_client_release_run(
+                store=self.store,
+                profile=self.store.read_product_profile_record(PRODUCT),
+                decision=self.accepted,
+            )
+            assert run is not None
+            self.assertEqual(run.state, "passed")
+            replayed = await self.continuation(body)
+            self.assertEqual(replayed.json()["status"], "replayed")
+
+    async def test_stop_before_result_with_any_possible_effect_still_refuses(self) -> None:
+        self.fail_before_result()
+        with self.providers():
+            self.ready_plan()
+            reason: dict[str, object] = {"reason": "Fictional checklist read recovered"}
+            for changed in (
+                self.failed.model_copy(
+                    update={
+                        "checkpoints": (
+                            *self.failed.checkpoints[:-1],
+                            OdooProdPromotionCheckpoint(
+                                phase="promotion_started",
+                                recorded_at=self.failed.finished_at,
+                                evidence={"production_write_started": "true"},
+                            ),
+                        )
+                    }
+                ),
+                self.failed.model_copy(update={"checkpoints": self.failed.checkpoints[:-1]}),
+                self.failed.model_copy(update={"error_code": "authorization_denied"}),
+            ):
+                self.store.write_odoo_prod_promotion_operation_record(changed)
+                refused = await self.continuation(reason)
+                self.assertEqual(refused.status_code, 409, refused.text)
+                self.assertEqual(
+                    refused.json()["error"]["code"], "odoo_original_effects_not_proven_absent"
+                )
+            self.store.write_odoo_prod_promotion_operation_record(self.failed)
+            self.store.write_promotion_record(
+                PromotionRecord(
+                    record_id="promotion-fixture-consumer",
+                    backup_record_id="fixture-consumer-logical-backup",
+                    artifact_identity=ArtifactIdentityReference(artifact_id="artifact-testing"),
+                    context=CONTEXT,
+                    from_instance="testing",
+                    to_instance="prod",
+                    deploy=_deployment("deployment-fixture-consumer", "artifact-testing").deploy,
+                    backup_gate=BackupGateEvidence(
+                        status="pass",
+                        evidence={
+                            "infrastructure_backup_record_id": (
+                                self.original.request.infrastructure_backup_record_id
+                            )
+                        },
+                    ),
+                )
+            )
+            refused = await self.continuation(reason)
+            self.assertEqual(refused.status_code, 409, refused.text)
+            self.assertEqual(
+                self.store.read_odoo_prod_promotion_operation_record(self.operation_id),
+                self.failed,
             )
 
     async def test_changed_current_release_or_review_inputs_refuse_without_requeue(self) -> None:
