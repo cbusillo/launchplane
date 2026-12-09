@@ -263,7 +263,6 @@ class OdooProdBackupGateWorkflowTests(unittest.TestCase):
             instance="prod",
             created_at="2026-12-08T23:34:32Z",
             source="launchplane-odoo-prod-backup-gate",
-            required=True,
             status="pass",
             evidence={"backup_dir": "/volumes/data/backups/launchplane/cm/backup-gate-cm-prod-1"},
         )
