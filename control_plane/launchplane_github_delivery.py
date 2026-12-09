@@ -1,7 +1,6 @@
 """Launchplane-owned GitHub delivery identity, independent of train credentials."""
 
 import logging
-from email.message import Message
 from http.client import HTTPException
 from pathlib import Path
 from typing import Literal
@@ -21,6 +20,7 @@ from control_plane.github_app_configuration import (
     validate_delivery_key_integration,
 )
 from control_plane.contracts.repository_inventory import RepositoryInventoryRecord
+from control_plane.merge_train_provider_failure import provider_failure
 from control_plane.product_repository_identity import current_tracked_inventory_record
 from control_plane.storage.factory import resolve_database_url
 from control_plane.storage.filesystem import FilesystemRecordStore
@@ -84,18 +84,7 @@ def _temporary_failure(error: BaseException) -> bool:
     while id(error) not in seen:
         seen.add(id(error))
         if isinstance(error, HTTPError):
-            headers: Message | dict[str, str] = error.headers or {}
-            return (
-                error.code == 429
-                or error.code >= 500
-                or (
-                    error.code == 403
-                    and (
-                        headers.get("X-RateLimit-Remaining") == "0"
-                        or bool(headers.get("Retry-After"))
-                    )
-                )
-            )
+            return provider_failure(error).retryable
         if isinstance(
             error, (URLError, TimeoutError, ConnectionError, HTTPException, SQLAlchemyError)
         ):

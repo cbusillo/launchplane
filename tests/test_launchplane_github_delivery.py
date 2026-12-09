@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 import click
+from io import BytesIO
 from urllib.error import HTTPError
 from email.message import Message
 from types import SimpleNamespace
@@ -280,6 +281,27 @@ class DeliveryGitHubTokenTests(unittest.TestCase):
                 with self.assertRaises(DeliveryGitHubTokenUnavailable):
                     self.resolve("workflow_dispatch", retry_provider_errors=True)
                 self.assertEqual(self.resolve("repository_read"), "")
+        quota_left = Message()
+        quota_left["X-RateLimit-Remaining"] = "42"
+        for message, retryable in (
+            ("You have exceeded a secondary rate limit.", True),
+            ("Resource not accessible by integration", False),
+        ):
+            with self.subTest(message=message):
+                self.provider_error = HTTPError(
+                    "https://api.example/app",
+                    403,
+                    "Forbidden",
+                    quota_left,
+                    BytesIO(f'{{"message": "{message}"}}'.encode()),
+                )
+                if retryable:
+                    with self.assertRaises(DeliveryGitHubTokenUnavailable):
+                        self.resolve("workflow_dispatch", retry_provider_errors=True)
+                else:
+                    self.assertEqual(
+                        self.resolve("workflow_dispatch", retry_provider_errors=True), ""
+                    )
         self.provider_error = HTTPError(
             "https://api.example/app", 404, "not installed", Message(), None
         )

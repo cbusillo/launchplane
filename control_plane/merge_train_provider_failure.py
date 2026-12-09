@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 
 
@@ -98,7 +99,7 @@ def provider_failure(error: BaseException) -> ProviderFailure:
 def _says_secondary_rate_limit(error: HTTPError) -> bool:
     try:
         payload = json.loads(error.read(4096))
-    except (OSError, TypeError, ValueError):
+    except (OSError, HTTPException, TypeError, ValueError):
         return False
     message = payload.get("message") if isinstance(payload, dict) else None
     if not isinstance(message, str):

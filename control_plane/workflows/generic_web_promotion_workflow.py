@@ -204,7 +204,7 @@ def _retry_after_provider_failure(
 ) -> OutboxDeliveryRecord:
     retry = retry_outbox_delivery(record, error_code=_provider_safe_error_code(error))
     evidence = provider_failure(error)
-    if not evidence.rate_limited:
+    if not evidence.rate_limited or record.attempt >= record.max_attempts:
         return retry
     deadline = provider_retry_deadline(
         evidence,
