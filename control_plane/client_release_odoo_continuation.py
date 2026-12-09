@@ -60,7 +60,7 @@ from control_plane.workflows.ship import utc_now_timestamp
 @dataclass(frozen=True)
 class OdooContinuationEvidence:
     operation: OdooProdPromotionOperationRecord
-    promotion: PromotionRecord
+    promotion: PromotionRecord | None
     digest: str
 
 
@@ -68,7 +68,7 @@ def require_pre_effect_original(
     store: PostgresRecordStore,
     profile: LaunchplaneProductProfileRecord,
     decision: ReleaseReviewDecisionRecord,
-) -> tuple[OdooProdPromotionOperationRecord, PromotionRecord]:
+) -> tuple[OdooProdPromotionOperationRecord, PromotionRecord | None]:
     steps = client_release_steps(decision.release_start)
     views = read_client_release_step_views(store=store, profile=profile, decision=decision)
     index = next((i for i, view in enumerate(views) if view.status != "pass"), len(views))
@@ -99,7 +99,6 @@ def require_pre_effect_original(
         operation.status != "fail"
         or operation.phase != "failed"
         or not operation.finished_at
-        or operation.error_code != "promotion_fail"
         or operation.cancellation is not None
         or operation.request != expected_request
         or operation.request_fingerprint
@@ -115,6 +114,23 @@ def require_pre_effect_original(
         )
         or not client_release_grant_allows(store, operation.authorization)
         or operation.attempt >= DEFAULT_ODOO_STABLE_WORKER_MAX_ATTEMPTS
+        or odoo_release_wrote_production(operation)
+        or not operation.checkpoints
+        or operation.checkpoints[0].phase != "created"
+        or operation.checkpoints[-1].phase != "promotion_started"
+        or not {"validated", "logical_backup_started", "logical_backup_completed"}.issubset(
+            checkpoint.phase for checkpoint in operation.checkpoints
+        )
+    ):
+        raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
+    if result is None and not operation.error_code:
+        # The promotion stopped before producing a result or a production write,
+        # for example when its checklist reread failed. Qualification still
+        # refuses a capture that any promotion record has used.
+        require_odoo_release_recovery_pin(store, operation)
+        return operation, None
+    if (
+        operation.error_code != "promotion_fail"
         or result is None
         or result.run_status != "fail"
         or result.input_status != "ready"
@@ -129,13 +145,6 @@ def require_pre_effect_original(
         or result.artifact_id != decision.checklist.candidate.artifact_id
         or result.source_git_ref != decision.checklist.candidate.source_commit
         or result.infrastructure_backup_record_id != backup.backup_record_id
-        or odoo_release_wrote_production(operation)
-        or not operation.checkpoints
-        or operation.checkpoints[0].phase != "created"
-        or operation.checkpoints[-1].phase != "promotion_started"
-        or not {"validated", "logical_backup_started", "logical_backup_completed"}.issubset(
-            checkpoint.phase for checkpoint in operation.checkpoints
-        )
     ):
         raise BackupContinuationRefused("odoo_original_effects_not_proven_absent")
     promotion = store.read_promotion_record(result.promotion_record_id)
@@ -260,7 +269,7 @@ def qualify_odoo_continuation(
     _require_current_release(store, root, profile, decision)
     require_release_window(store=store, profile=profile, decision=decision, control_plane_root=root)
     operation, promotion = require_pre_effect_original(store, profile, decision)
-    assert operation.result is not None
+    promotion_record_id = promotion.record_id if promotion is not None else ""
     backup = require_production_promotion_backup(
         record_store=store,
         product=product,
@@ -268,13 +277,13 @@ def qualify_odoo_continuation(
         instance="prod",
         promotion_action=ODOO_PROMOTION_BACKUP_ACTION,
         backup_record_id=operation.request.infrastructure_backup_record_id,
-        active_promotion_record_id=promotion.record_id,
+        active_promotion_record_id=promotion_record_id,
     )
     admission = admit_odoo_prod_promotion_run(
         control_plane_root=root,
         record_store=store,
         request=operation.request,
-        active_promotion_record_id=promotion.record_id,
+        active_promotion_record_id=promotion_record_id,
     )
     if (
         admission.blocked_reason
@@ -285,7 +294,7 @@ def qualify_odoo_continuation(
     digest = nonvalidating_compact_sorted_json_sha256(
         {
             "operation": operation.model_dump(mode="json"),
-            "promotion": promotion.model_dump(mode="json"),
+            "promotion": promotion.model_dump(mode="json") if promotion is not None else None,
             "profile": profile.model_dump(mode="json"),
             "decision": decision.model_dump(mode="json"),
             "baseline": baseline.model_dump(mode="json"),

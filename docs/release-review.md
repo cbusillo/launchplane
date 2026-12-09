@@ -1474,6 +1474,11 @@ lock, with no deployment or post-deploy effects. Its durable operation must
 also lack a first-production-write checkpoint. Missing receipts or records from
 another family do not establish safety. Unknown, partial, running, cancelled or
 already delivered outcomes cannot be deployed again through this continuation.
+An original that stopped after `promotion_started` without producing a result,
+for example when its checklist reread failed, also qualifies when it has no
+error code and no first-production-write checkpoint, and no promotion record has
+used its infrastructure backup. It is archived in `previous_attempt` with no
+`previous_promotion`.
 
 Review rechecks the current accepted checklist and Client, unchanged production
 and testing versions, release holds and window, recovery deployment, verified
