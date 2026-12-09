@@ -951,6 +951,40 @@ def _alembic_config(database_url: str) -> AlembicConfig:
     return config
 
 
+class RealPostgresAuthorityBundleReentryTests(unittest.TestCase):
+    def test_authority_check_inside_a_held_bundle_transaction_never_waits_on_itself(
+        self,
+    ) -> None:
+        from control_plane.testing_address_storage import verify_testing_address_sources
+        from control_plane.testing_publication_storage import read_snapshot
+
+        url = make_url(self.enterContext(_head_postgres_database()))
+        store = PostgresRecordStore(
+            database_url=url.update_query_dict(
+                {"options": "-c lock_timeout=2000"}
+            ).render_as_string(hide_password=False)
+        )
+        self.addCleanup(store.close)
+        with store._session_factory() as held:
+            store._lock_product_authority_bundle_write(held)
+            store._disposable_authority_context.observation_read_session = held
+            try:
+                with (
+                    patch("control_plane.testing_publication_storage._snapshot") as snapshot,
+                    patch(
+                        "control_plane.testing_address_storage.check_testing_address_sources"
+                    ) as check,
+                ):
+                    read_snapshot(store, product="example", context="example")
+                    verify_testing_address_sources(store, cast(Any, object()))
+            finally:
+                store._disposable_authority_context.observation_read_session = None
+            held.rollback()
+
+        self.assertIs(snapshot.call_args.args[1], held)
+        self.assertIs(check.call_args.args[1], held)
+
+
 class AlembicFixtureConfigTests(unittest.TestCase):
     def test_database_url_round_trip(self) -> None:
         for database_url in (

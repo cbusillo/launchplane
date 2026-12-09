@@ -8328,6 +8328,19 @@ class PostgresRecordStore(HumanSessionStore):
             {"lock_name": "launchplane:product-authority-bundle"},
         )
 
+    @contextmanager
+    def product_authority_bundle_check_session(self) -> Iterator[Any]:
+        held = getattr(self._disposable_authority_context, "observation_read_session", None)
+        held = held or getattr(self._disposable_authority_context, "session", None)
+        if held is not None:
+            self._lock_product_authority_bundle_write(held)
+            yield held
+            return
+        with self._session_factory() as session:
+            self._begin_serialized_write(session)
+            self._lock_product_authority_bundle_write(session)
+            yield session
+
     def _lock_route_binding_write(self, session: Any, *, binding_key: str) -> None:
         if self.database_url.startswith("sqlite"):
             return
