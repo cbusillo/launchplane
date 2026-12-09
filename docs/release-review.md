@@ -831,8 +831,10 @@ Release panel queues:
 
 1. a verified production backup;
 2. the promotion with that backup, which deploys, runs post-deploy and health
-   checks, and rolls back on failure. Odoo queues its existing Release operation
-   and takes its logical backup. Generic web runs its existing promotion through
+   checks, and rolls back on failure. Odoo queues its existing Release operation.
+   An in-place Odoo release uses that verified snapshot and PBS capture as its
+   backup and takes no in-guest logical backup; two-slot and first releases
+   still take theirs. Generic web runs its existing promotion through
    the durable provider-operation runner, with a target fence and heartbeat;
    its promotion record names the deployment and automatic rollback outcome.
 
@@ -1474,8 +1476,9 @@ reopen a failed operation. The request, response, authenticated caller checks
 and `client_release_backup.continue` action are unchanged.
 
 The original promotion operation must retain its exact decision-derived key,
-request, fingerprint, Client authority, candidate, successful logical backup and
-failed promotion record. Its promotion must carry the backup guard's affirmative
+request, fingerprint, Client authority, candidate, passing backup gate (its
+verified capture, or the logical backup an earlier attempt took) and failed
+promotion record. Its promotion must carry the backup guard's affirmative
 `infrastructure_provider_effects_status=not_started` receipt and held source
 lock, with no deployment or post-deploy effects. Its durable operation must
 also lack a first-production-write checkpoint. Missing receipts or records from
@@ -1513,8 +1516,9 @@ Before the continued worker's first production write, it rechecks the accepted
 versions and original physical target again. Once a write is marked, existing
 unknown-effect reconciliation and protective recovery keep their own fences.
 
-The same operation becomes pending with its original request, key, authorization
-and attempt budget. It retains the complete failed operation and promotion in
+The same operation becomes pending with its original request, key and
+authorization. Because it wrote nothing to production, it starts a fresh attempt
+budget. It retains the complete failed operation and promotion in
 `previous_attempt` and `previous_promotion`, together with the continuation
 digest, authenticated actor, reason and time. The failed promotion record itself
 is preserved. An interrupted response or repeated applied digest reads the same

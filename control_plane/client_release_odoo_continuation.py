@@ -30,7 +30,6 @@ from control_plane.contracts.verireel_prod_backup_gate_operation import (
 )
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
 from control_plane.contracts.odoo_prod_promotion_operation import (
-    DEFAULT_ODOO_STABLE_WORKER_MAX_ATTEMPTS,
     ODOO_PROD_PROMOTION_RUN_ACTION,
     OdooProdPromotionOperationRecord,
     OdooProdPromotionRunRequest,
@@ -130,7 +129,6 @@ def require_pre_effect_original(
             authorized_at=operation.authorization.authorized_at,
         )
         or not client_release_grant_allows(store, operation.authorization)
-        or operation.attempt >= DEFAULT_ODOO_STABLE_WORKER_MAX_ATTEMPTS
         or odoo_release_wrote_production(operation)
         or not operation.checkpoints
         or operation.checkpoints[0].phase != "created"
@@ -185,7 +183,12 @@ def require_pre_effect_original(
         or promotion.backup_record_id != result.backup_record_id
         or evidence.get("infrastructure_backup_record_id") != backup.backup_record_id
         or evidence.get("infrastructure_backup_operation_id") != backup.operation_id
-        or logical.source != BACKUP_GATE_SOURCE
+        or logical.source
+        != (
+            "launchplane-production-backup-gate"
+            if result.backup_record_id == backup.backup_record_id
+            else BACKUP_GATE_SOURCE
+        )
         or logical.status != "pass"
         or not logical.required
         or (logical.context, logical.instance) != (operation.context, operation.instance)
@@ -622,6 +625,9 @@ def _continue_promotion(
             "result": None,
             "error_code": "",
             "error_message": "",
+            # A continuation is reviewed and only reaches an attempt that wrote
+            # nothing to production, so it starts a fresh attempt budget.
+            "attempt": 0,
             "checkpoints": (operation.checkpoints[0],),
         }
     )

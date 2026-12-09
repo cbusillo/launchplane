@@ -265,9 +265,17 @@ def execute_odoo_prod_promotion(
             and backup_gate.evidence.get("authority_sha256")
             == release_decision.checklist.production.authority_sha256
         )
+        # An accepted in-place release names its verified infrastructure capture,
+        # checked above, as its backup gate instead of an in-guest logical backup.
+        infrastructure_gate = (
+            release_decision is not None
+            and cutover_plan is None
+            and request.backup_record_id == request.infrastructure_backup_record_id
+        )
         if (
             backup_gate.source != BACKUP_GATE_SOURCE
             and not absence_gate
+            and not infrastructure_gate
             or not backup_gate.required
             or backup_gate.status != "pass"
             or backup_gate.context != request.context
