@@ -760,7 +760,6 @@ def continue_release_odoo_promotion(
                 lambda: store.continue_failed_odoo_recovery_operation(
                     expected=failed_recovery,
                     resumed=resumed_recovery,
-                    root=root,
                     review=review,
                     actor=actor,
                 ),

@@ -18532,7 +18532,6 @@ class PostgresRecordStore(HumanSessionStore):
         *,
         expected: OdooProdRollbackOperationRecord,
         resumed: OdooProdRollbackOperationRecord,
-        root: Path,
         review: BackupContinuationReview,
         actor: str,
     ) -> bool:
