@@ -91,7 +91,7 @@ const RELEASE_ACTIVE_STATUSES = new Set(["pending", "running"]);
 const PROMOTION_PHASE_DETAILS: Record<string, string> = {
   created: "Queued; waiting for the Launchplane worker.",
   running: "The worker picked it up and is checking approval and the backup.",
-  validated: "Approval and backup verified; starting the logical database backup.",
+  validated: "Approval and backup verified.",
   logical_backup_started: "Taking the logical database backup.",
   logical_backup_completed: "Logical backup taken.",
   promotion_started: "Deploying the testing artifact and running post-deploy. This can take many minutes.",
