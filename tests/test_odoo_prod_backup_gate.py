@@ -255,6 +255,41 @@ class OdooProdBackupGateWorkflowTests(unittest.TestCase):
         self.assertEqual(final_record.evidence["database_dump_sha256"], "a" * 64)
         self.assertEqual(final_record.evidence["database_dump_size"], "4096")
 
+    def test_backup_gate_never_reuses_a_passing_backup_record(self) -> None:
+        record_store = self._record_store()
+        passing = BackupGateRecord(
+            record_id="backup-gate-cm-prod-1",
+            context="cm",
+            instance="prod",
+            created_at="2026-12-08T23:34:32Z",
+            source="launchplane-odoo-prod-backup-gate",
+            status="pass",
+            evidence={"backup_dir": "/volumes/data/backups/launchplane/cm/backup-gate-cm-prod-1"},
+        )
+        record_store.read_backup_gate_record.return_value = passing
+
+        with (
+            patch(
+                "control_plane.workflows.odoo_prod_backup_gate.dokploy_post_deploy.run_compose_odoo_backup_gate",
+            ) as run_backup_mock,
+            patch(
+                "control_plane.workflows.odoo_prod_backup_gate.control_plane_runtime_environments.resolve_site_runtime_environment",
+                return_value=_site_environment(_runtime_values()),
+            ),
+        ):
+            result = execute_odoo_prod_backup_gate(
+                control_plane_root=Path("/control-plane"),
+                record_store=record_store,
+                request=OdooProdBackupGateRequest(
+                    context="cm",
+                    backup_record_id="backup-gate-cm-prod-1",
+                ),
+            )
+
+        self.assertEqual(result.backup_status, "fail")
+        run_backup_mock.assert_not_called()
+        record_store.write_backup_gate_record.assert_not_called()
+
     def test_backup_gate_rejects_provider_result_for_different_request(self) -> None:
         record_store = self._record_store()
         provider_evidence = _passing_backup_capture_evidence()

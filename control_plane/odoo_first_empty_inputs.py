@@ -388,7 +388,10 @@ def require_first_release_history(
         client_release_step_operation_id,
         client_release_grant,
     )
-    from control_plane.contracts.odoo_prod_promotion_operation import ODOO_PROD_PROMOTION_RUN_ACTION
+    from control_plane.contracts.odoo_prod_promotion_operation import (
+        ODOO_PROD_PROMOTION_RUN_ACTION,
+        odoo_promotion_continuations,
+    )
     from control_plane.contracts.production_backup_gate import PRODUCTION_BACKUP_GATE_EXECUTE_ACTION
     from control_plane.workflows.odoo_prod_promotion_inputs import build_odoo_prod_backup_record_id
 
@@ -429,11 +432,15 @@ def require_first_release_history(
             raise ValueError("A foreign production operation protects this original target.")
         operation_owners[operation.operation_id] = promotion_owner
         backup_owners[operation.request.infrastructure_backup_record_id] = promotion_owner
-        backup_owners[
-            build_odoo_prod_backup_record_id(
-                context=context, instance="prod", request_id=operation.request.request_id
-            )
-        ] = promotion_owner
+        for continuation in range(odoo_promotion_continuations(operation) + 1):
+            backup_owners[
+                build_odoo_prod_backup_record_id(
+                    context=context,
+                    instance="prod",
+                    request_id=operation.request.request_id,
+                    continuation=continuation,
+                )
+            ] = promotion_owner
     for capture in store.list_verireel_prod_backup_gate_operation_records(
         product=product, context_name=context, instance_name="prod"
     ):

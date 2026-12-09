@@ -1,6 +1,6 @@
 from contextlib import ExitStack
 from functools import partial
-from typing import Any, cast
+from typing import Any, Literal, cast
 from datetime import UTC, datetime
 from collections.abc import Callable
 from fastapi import FastAPI
@@ -69,6 +69,8 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
     def setUp(self, *, queue_promotion: bool = True) -> None:
         super().setUp()
         setup_memory_files(self)
+        self.logical_backup_passes = True
+        self.logical_ids: list[str] = []
         baseline = self.store.read_deployment_record("deployment-prod-1")
         baseline.resolved_target = ResolvedTargetEvidence(
             target_id="fixture-target", target_type="compose", target_name="example-prod"
@@ -165,13 +167,15 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
 
         def logical(**kwargs: Any) -> OdooProdBackupGateResult:
             record_id = kwargs["request"].backup_record_id or "fixture-logical-backup"
+            status: Literal["pass", "fail"] = "pass" if self.logical_backup_passes else "fail"
+            self.logical_ids.append(record_id)
             self.store.write_backup_gate_record(
                 BackupGateRecord(
                     record_id=record_id,
                     context=CONTEXT,
                     instance="prod",
                     source=BACKUP_GATE_SOURCE,
-                    status="pass",
+                    status=status,
                     created_at=self.original.updated_at,
                     evidence={"snapshot": "fixture-snapshot"},
                 )
@@ -180,7 +184,7 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
                 context=CONTEXT,
                 instance="prod",
                 backup_record_id=record_id,
-                backup_status="pass",
+                backup_status=status,
             )
 
         stack.enter_context(
@@ -232,9 +236,9 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         )
         self.assertFalse(self.promotion.deployment_record_id)
 
-    def fail_before_result(self) -> None:
+    def fail_before_result(self, *, decision_inputs: bool = False) -> None:
         with (
-            self.providers(),
+            self.providers(decision_inputs=decision_inputs),
             patch(
                 "control_plane.workflows.odoo_prod_promotion.accepted_release_source",
                 side_effect=click.ClickException("A pre-result failure, as on 2026-12-08."),
@@ -250,6 +254,22 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         self.assertEqual(self.failed.status, "fail", self.failed.error_message)
         self.assertIsNone(self.failed.result)
         self.assertEqual(self.failed.checkpoints[-1].phase, "promotion_started")
+
+    def fail_at_logical_backup(self) -> None:
+        self.logical_backup_passes = False
+        with self.providers(decision_inputs=True):
+            result = run_odoo_stable_operation_worker_once(
+                record_store=self.store,
+                control_plane_root_path=self.root,
+                lease_owner="fixture-release",
+            )
+        self.assertTrue(result.terminal_write_committed)
+        self.logical_backup_passes = True
+        self.failed = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+        self.assertEqual(self.failed.status, "fail", self.failed.error_message)
+        assert self.failed.result is not None
+        self.assertEqual(self.failed.result.backup_status, "fail")
+        self.assertEqual(self.failed.checkpoints[-1].phase, "logical_backup_started")
 
     def deliver_continued_promotion(self) -> None:
         with patch(
@@ -580,18 +600,76 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
     ) -> None:
         self.fail_before_result()
         self.move_testing_past_the_acceptance()
-        with self.providers(decision_inputs=True):
-            body = await self.reviewed_body()
-            applied = await self.continuation(body)
-            self.assertEqual(applied.status_code, 200, applied.text)
-            self.assertEqual(applied.json()["status"], "queued")
-            self.deliver_continued_promotion()
+        await self.continue_with_decision_inputs()
         self.assertEqual(
             self.store.read_release_tuple_record(
                 context_name=CONTEXT, channel_name="prod"
             ).artifact_id,
             self.accepted.checklist.candidate.artifact_id,
         )
+
+    async def continue_with_decision_inputs(self) -> None:
+        with self.providers(decision_inputs=True):
+            body = await self.reviewed_body()
+            applied = await self.continuation(body)
+            self.assertEqual(applied.status_code, 200, applied.text)
+            self.assertEqual(applied.json()["status"], "queued")
+            self.deliver_continued_promotion()
+
+    async def test_a_resumed_promotion_backs_up_to_its_own_record_and_keeps_the_first(
+        self,
+    ) -> None:
+        self.fail_before_result(decision_inputs=True)
+        (first,) = self.logical_ids
+        await self.continue_with_decision_inputs()
+        self.assertEqual(self.logical_ids, [first, f"{first}-continued-1"])
+        self.assertEqual(self.store.read_backup_gate_record(first).status, "pass")
+
+    async def test_a_promotion_stopped_at_its_logical_backup_continues_the_same_acceptance(
+        self,
+    ) -> None:
+        self.fail_at_logical_backup()
+        (first,) = self.logical_ids
+        await self.continue_with_decision_inputs()
+        self.assertEqual(self.logical_ids[1], f"{first}-continued-1")
+        self.assertEqual(self.store.read_backup_gate_record(first).status, "fail")
+        self.assertEqual(
+            self.store.read_release_tuple_record(
+                context_name=CONTEXT, channel_name="prod"
+            ).artifact_id,
+            self.accepted.checklist.candidate.artifact_id,
+        )
+
+    async def test_a_logical_backup_stop_with_any_sign_of_a_deploy_still_refuses(self) -> None:
+        self.fail_at_logical_backup()
+        assert self.failed.result is not None
+        result = self.failed.result
+        (first,) = self.logical_ids
+        logical = self.store.read_backup_gate_record(first)
+        changes: dict[str, Callable[[], object]] = {
+            "deployment": lambda: self.store.write_odoo_prod_promotion_operation_record(
+                self.failed.model_copy(
+                    update={"result": result.model_copy(update={"deployment_record_id": "x"})}
+                )
+            ),
+            "promotion": lambda: self.store.write_odoo_prod_promotion_operation_record(
+                self.failed.model_copy(
+                    update={"result": result.model_copy(update={"promotion_status": "fail"})}
+                )
+            ),
+            "passing backup": lambda: self.store.write_backup_gate_record(
+                logical.model_copy(update={"status": "pass", "evidence": {"snapshot": "x"}})
+            ),
+        }
+        with self.providers(decision_inputs=True):
+            self.ready_plan()
+            for name, change in changes.items():
+                with self.subTest(change=name):
+                    change()
+                    refused = await self.continuation({"reason": "Fictional logical backup stop"})
+                    self.assertEqual(refused.status_code, 409, refused.text)
+                    self.store.write_odoo_prod_promotion_operation_record(self.failed)
+                    self.store.write_backup_gate_record(logical)
 
     async def test_aged_out_backup_is_recaptured_before_the_original_promotion_continues(
         self,
@@ -625,6 +703,49 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.deliver_continued_promotion()
             replayed = await self.continuation(body)
             self.assertEqual(replayed.json()["status"], "replayed")
+
+    async def test_a_logical_backup_stop_after_a_recapture_recaptures_again_and_promotes(
+        self,
+    ) -> None:
+        from tests.test_generic_web_client_release import expired_backup_clock
+
+        async def recapture_and_resume(reason: str) -> None:
+            body: dict[str, object] = {"reason": reason}
+            with expired_backup_clock(self.store, self.backup_id):
+                reviewed = await self.continuation(body)
+                self.assertEqual(reviewed.status_code, 200, reviewed.text)
+                self.assertEqual(reviewed.json()["operation_id"], self.backup_id)
+                applied = await self.continuation(
+                    {**body, "apply": True, "expected_digest": reviewed.json()["review_digest"]}
+                )
+                self.assertEqual(applied.json()["status"], "queued", applied.text)
+            self.capture_backup()
+            self.assertEqual(self.advance(), (self.operation_id,))
+
+        self.fail_before_result(decision_inputs=True)
+        with self.providers(decision_inputs=True):
+            self.ready_plan()
+            await recapture_and_resume("Fictional first recapture")
+            self.logical_backup_passes = False
+            with patch(
+                "control_plane.workflows.odoo_prod_promotion.execute_odoo_stable_target_replacement_apply",
+                side_effect=AssertionError("A failed logical backup must stop before any deploy"),
+            ):
+                run_odoo_stable_operation_worker_once(
+                    record_store=self.store,
+                    control_plane_root_path=self.root,
+                    lease_owner="fixture-second-attempt",
+                )
+            self.logical_backup_passes = True
+            stopped = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
+            self.assertEqual(stopped.checkpoints[-1].phase, "logical_backup_started")
+            await asyncio.sleep(1.1)
+            await recapture_and_resume("Fictional second recapture")
+            self.deliver_continued_promotion()
+        first, second, third = self.logical_ids
+        self.assertEqual((second, third), (f"{first}-continued-1", f"{first}-continued-2"))
+        self.assertEqual(self.store.read_backup_gate_record(first).status, "pass")
+        self.assertEqual(self.store.read_backup_gate_record(second).status, "fail")
 
     async def test_one_recapture_continues_the_original_promotion_only_once(self) -> None:
         from tests.test_generic_web_client_release import expired_backup_clock
