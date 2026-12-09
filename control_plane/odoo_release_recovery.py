@@ -230,7 +230,7 @@ def build_odoo_release_recovery(
             require_odoo_release_recovery_pin(store, source, recovering=True)
         except (FileNotFoundError, ValueError):
             return None
-    key = _recovery_key(source)
+    key = odoo_release_recovery_key(source)
     request = OdooProdRollbackRequest(
         context=source.context,
         artifact_id=target.artifact_id,
@@ -271,7 +271,7 @@ def build_odoo_release_recovery(
     )
 
 
-def _recovery_key(source: OdooProdPromotionOperationRecord) -> str:
+def odoo_release_recovery_key(source: OdooProdPromotionOperationRecord) -> str:
     recovered_attempts, previous = 0, source.previous_attempt
     while previous is not None:
         recovered_attempts += odoo_release_wrote_production(previous)
@@ -325,7 +325,7 @@ def odoo_release_recovery_allows(store: object, operation: OdooProdRollbackOpera
 def read_odoo_release_recovery(
     store: PostgresRecordStore, source: OdooProdPromotionOperationRecord
 ) -> OdooProdRollbackOperationRecord | None:
-    key = _recovery_key(source)
+    key = odoo_release_recovery_key(source)
     operation_id = build_odoo_prod_rollback_operation_id(
         product=source.product,
         context=source.context,

@@ -924,6 +924,24 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         self.assertEqual(
             self.store.read_odoo_prod_rollback_operation_record(self.recovery_id).status, "pass"
         )
+        self.run_recovery(passed=True, record_id="fixture-second-recovered-deployment")
+        assert self.plan.current_target is not None
+        self.plan = self.plan.model_copy(
+            update={
+                "current_target": self.plan.current_target.model_copy(
+                    update={
+                        "runtime_identity_deployment_record_id": "fixture-second-recovered-deployment"
+                    }
+                )
+            }
+        )
+        await asyncio.sleep(1.1)
+        with self.providers(decision_inputs=True):
+            await self.reviewed_apply("Fictional second continuation", self.backup_id)
+            await asyncio.sleep(1.1)
+            self.capture_backup()
+            self.assertEqual(self.advance(), (self.operation_id,))
+            self.deliver_continued_promotion()
 
     async def continue_after_recovery(self) -> None:
         self.run_written_attempt_and_its_recovery()
@@ -951,6 +969,22 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             pending = self.store.read_odoo_prod_promotion_operation_record(self.operation_id)
             self.assertEqual(pending.previous_attempt, self.written)
             self.assertFalse(odoo_release_wrote_production(pending))
+
+    async def test_a_held_release_still_recovers_but_a_recovery_continues_only_once(
+        self,
+    ) -> None:
+        self.run_written_attempt_and_its_recovery()
+        self.switch("held")
+        self.ready_plan()
+        await self.reviewed_apply("Fictional recovery while releases are held", self.recovery_id)
+        self.run_recovery(passed=False, record_id="fixture-second-failed-recovery")
+        again = self.store.read_odoo_prod_rollback_operation_record(self.recovery_id)
+        self.assertEqual(again.status, "fail")
+        refused = await self.continuation({"reason": "Fictional second recovery retry"})
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(
+            self.store.read_odoo_prod_rollback_operation_record(self.recovery_id), again
+        )
 
     async def test_a_recovery_with_an_unknown_outcome_never_continues(self) -> None:
         self.run_written_attempt_and_its_recovery()

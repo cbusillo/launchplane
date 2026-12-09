@@ -42,6 +42,7 @@ from control_plane.workflows.production_backup_gate import resolve_production_ba
 from control_plane.workflows.production_promotion_backup import (
     BackupCaptureNotAdmissible,
     ProductionBackupNotAdmissible,
+    promotion_consumed_an_earlier_capture,
     promotion_is_temporary_admission_refusal,
     require_production_promotion_backup,
 )
@@ -285,6 +286,8 @@ def require_continuable_backup(
     )
     for promotion in promotions:
         if promotion.record_id == excluded_promotion_id:
+            continue
+        if promotion_consumed_an_earlier_capture(promotion, backup.evidence):
             continue
         if not promotion_is_temporary_admission_refusal(
             promotion

@@ -18536,8 +18536,9 @@ class PostgresRecordStore(HumanSessionStore):
         review: BackupContinuationReview,
         actor: str,
     ) -> bool:
-        from control_plane.client_release_odoo_continuation import qualify_odoo_continuation
+        from control_plane.client_release_odoo_continuation import failed_recovery_evidence
         from control_plane.client_release_backup_continuation import BackupContinuationRefused
+        from control_plane.service_deploy_drain import admission_paused_in
 
         with self._session_factory() as session:
             self._bound_continuation_lock_waits(session)
@@ -18547,6 +18548,7 @@ class PostgresRecordStore(HumanSessionStore):
                 context=expected.context,
                 instance=expected.instance,
             )
+            self._lock_product_authority_bundle_write(session)
             row = self._locked_release_operation_row(
                 session, LaunchplaneOdooProdRollbackOperationRow, expected.operation_id
             )
@@ -18565,17 +18567,23 @@ class PostgresRecordStore(HumanSessionStore):
                 is not None
             ):
                 raise BackupContinuationRefused("odoo_lane_busy")
-            evidence = qualify_odoo_continuation(
-                self,
-                root,
-                expected.product,
-                expected.authorization.release_decision_record_id,
-                review,
-                actor,
-                session=session,
-            )
+            if admission_paused_in(self, session):
+                raise BackupContinuationRefused("service_deploy_draining")
+            outer = getattr(self._disposable_authority_context, "observation_read_session", None)
+            self._disposable_authority_context.observation_read_session = session
+            try:
+                evidence = failed_recovery_evidence(
+                    self,
+                    expected.product,
+                    expected.authorization.release_decision_record_id,
+                    review,
+                    actor,
+                )
+            finally:
+                self._disposable_authority_context.observation_read_session = outer
             if (
-                evidence.recovery != expected
+                evidence is None
+                or evidence.recovery != expected
                 or evidence.digest != review.expected_digest
                 or resumed.previous_attempt != expected
                 or resumed.continuation_digest != evidence.digest

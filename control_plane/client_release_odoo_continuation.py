@@ -4,7 +4,10 @@ import click
 
 from control_plane.client_release import (
     CLIENT_RELEASE_IDEMPOTENCY_SCOPE,
+    ClientReleaseStep,
+    ClientReleaseStepView,
     ClientReleaseNotReady,
+    _client_release_authority,
     _covering_decision,
     _prod_context,
     _require_current_release,
@@ -84,13 +87,19 @@ class OdooContinuationEvidence:
     recovery: OdooProdRollbackOperationRecord | None = None
 
 
-def require_pre_effect_original(
+def _stopped_promote_step(
     store: PostgresRecordStore,
     profile: LaunchplaneProductProfileRecord,
     decision: ReleaseReviewDecisionRecord,
-) -> tuple[OdooProdPromotionOperationRecord, PromotionRecord | None]:
+    *,
+    past_recovery: bool,
+) -> tuple[tuple[ClientReleaseStep, ...], list[ClientReleaseStepView], int] | None:
     steps = client_release_steps(decision.release_start)
-    views = read_client_release_step_views(store=store, profile=profile, decision=decision)
+    views = [
+        view
+        for view in read_client_release_step_views(store=store, profile=profile, decision=decision)
+        if not past_recovery or view.kind != "recovery"
+    ]
     index = next((i for i, view in enumerate(views) if view.status != "pass"), len(views))
     if (
         decision.decision != "accepted"
@@ -101,7 +110,19 @@ def require_pre_effect_original(
         or len(views) != len(steps)
         or any(view.status != "not_started" for view in views[index + 1 :])
     ):
+        return None
+    return steps, views, index
+
+
+def require_pre_effect_original(
+    store: PostgresRecordStore,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+) -> tuple[OdooProdPromotionOperationRecord, PromotionRecord | None]:
+    stopped = _stopped_promote_step(store, profile, decision, past_recovery=False)
+    if stopped is None:
         raise BackupContinuationRefused("odoo_original_not_continuable")
+    steps, views, index = stopped
     step = steps[index]
     operation = store.read_odoo_prod_promotion_operation_record(
         client_release_step_operation_id(profile=profile, decision=decision, step=step)
@@ -213,24 +234,13 @@ def _written_release_promotion(
     store: PostgresRecordStore,
     profile: LaunchplaneProductProfileRecord,
     decision: ReleaseReviewDecisionRecord,
+    *,
+    recovering: bool = False,
 ) -> OdooProdPromotionOperationRecord | None:
-    steps = client_release_steps(decision.release_start)
-    views = [
-        view
-        for view in read_client_release_step_views(store=store, profile=profile, decision=decision)
-        if view.kind != "recovery"
-    ]
-    index = next((i for i, view in enumerate(views) if view.status != "pass"), len(views))
-    if (
-        decision.decision != "accepted"
-        or profile.driver_id != "odoo"
-        or index >= len(steps)
-        or steps[index].kind != "promote"
-        or index == 0
-        or len(views) != len(steps)
-        or any(view.status != "not_started" for view in views[index + 1 :])
-    ):
+    stopped = _stopped_promote_step(store, profile, decision, past_recovery=True)
+    if stopped is None:
         return None
+    steps, _views, index = stopped
     operation = store.read_odoo_prod_promotion_operation_record(
         client_release_step_operation_id(profile=profile, decision=decision, step=steps[index])
     )
@@ -241,7 +251,11 @@ def _written_release_promotion(
         or operation.result is None
         or not operation.result.promotion_record_id
         or not odoo_release_wrote_production(operation)
-        or not client_release_grant_allows(store, operation.authorization)
+        or (
+            _client_release_authority(store, operation.authorization, recovering=True) is None
+            if recovering
+            else not client_release_grant_allows(store, operation.authorization)
+        )
     ):
         return None
     return operation
@@ -252,11 +266,12 @@ def failed_release_recovery(
     profile: LaunchplaneProductProfileRecord,
     decision: ReleaseReviewDecisionRecord,
 ) -> tuple[OdooProdPromotionOperationRecord, OdooProdRollbackOperationRecord] | None:
-    operation = _written_release_promotion(store, profile, decision)
+    operation = _written_release_promotion(store, profile, decision, recovering=True)
     recovery = read_odoo_release_recovery(store, operation) if operation is not None else None
     if (
         operation is None
         or recovery is None
+        or recovery.previous_attempt is not None
         or recovery.status != "fail"
         or recovery.phase != "failed"
         or not recovery.finished_at
@@ -272,14 +287,47 @@ def failed_release_recovery(
     return operation, recovery
 
 
+def failed_recovery_evidence(
+    store: PostgresRecordStore,
+    product: str,
+    decision_record_id: str,
+    review: BackupContinuationReview,
+    actor: str,
+) -> OdooContinuationEvidence | None:
+    """A failed recovery to requeue, under recovery authority as automatic recovery runs."""
+    covered = _covering_decision(
+        store, product, decision_record_id=decision_record_id, recovering=True
+    )
+    if covered is None:
+        return None
+    profile, decision = covered
+    failed = failed_release_recovery(store, profile, decision)
+    if failed is None:
+        return None
+    written, recovery = failed
+    digest = nonvalidating_compact_sorted_json_sha256(
+        {
+            "operation": written.model_dump(mode="json"),
+            "recovery": recovery.model_dump(mode="json"),
+            "profile": profile.model_dump(mode="json"),
+            "decision": decision.model_dump(mode="json"),
+            "actor": actor,
+            "reason": review.reason,
+        }
+    )
+    return OdooContinuationEvidence(written, None, digest, recovery=recovery)
+
+
 def _recovered_deployment_id(
     store: PostgresRecordStore, operation: OdooProdPromotionOperationRecord
 ) -> str:
-    for attempt in (operation, operation.previous_attempt):
-        if attempt is not None and odoo_release_wrote_production(attempt):
+    attempt: OdooProdPromotionOperationRecord | None = operation
+    while attempt is not None:
+        if odoo_release_wrote_production(attempt):
             recovery = read_odoo_release_recovery(store, attempt)
             if recovery is not None and recovery.status == "pass" and recovery.result is not None:
                 return recovery.result.deployment_record_id
+        attempt = attempt.previous_attempt
     return ""
 
 
@@ -451,29 +499,20 @@ def qualify_odoo_continuation(
     observed: OdooContinuationObservation | None = None,
     session: object | None = None,
 ) -> OdooContinuationEvidence:
-    covered = _covering_decision(store, product, decision_record_id=decision_record_id)
-    if covered is None:
-        raise BackupContinuationRefused("release_acceptance_no_longer_current")
-    profile, decision = covered
     if (
         admission_paused_in(store, session)
         if session is not None
         else read_status(store).get("admission_paused")
     ):
         raise BackupContinuationRefused("service_deploy_draining")
-    if failed := failed_release_recovery(store, profile, decision):
-        written, recovery = failed
-        digest = nonvalidating_compact_sorted_json_sha256(
-            {
-                "operation": written.model_dump(mode="json"),
-                "recovery": recovery.model_dump(mode="json"),
-                "profile": profile.model_dump(mode="json"),
-                "decision": decision.model_dump(mode="json"),
-                "actor": actor,
-                "reason": review.reason,
-            }
-        )
-        return OdooContinuationEvidence(written, None, digest, recovery=recovery)
+    if recovery_evidence := failed_recovery_evidence(
+        store, product, decision_record_id, review, actor
+    ):
+        return recovery_evidence
+    covered = _covering_decision(store, product, decision_record_id=decision_record_id)
+    if covered is None:
+        raise BackupContinuationRefused("release_acceptance_no_longer_current")
+    profile, decision = covered
     if observed is None:
         _require_current_release(store, root, profile, decision)
         require_release_window(

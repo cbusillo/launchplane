@@ -245,6 +245,7 @@ class OdooProdRollbackOperationRecord(BaseModel):
                 raise ValueError("Odoo recovery continuation receipt requires its failed original.")
         elif (
             previous.status != "fail"
+            or previous.previous_attempt is not None
             or not all(receipt)
             or any(
                 getattr(previous, name) != getattr(self, name)

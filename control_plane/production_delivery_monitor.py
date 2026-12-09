@@ -690,7 +690,7 @@ def _monitor_lane(
 
 
 def _release_dependencies(
-    profile: LaunchplaneProductProfileRecord, decision: object
+    store: PostgresRecordStore, profile: LaunchplaneProductProfileRecord, decision: object
 ) -> tuple[str, ...]:
     from control_plane.client_release import (
         CLIENT_RELEASE_IDEMPOTENCY_SCOPE,
@@ -719,10 +719,18 @@ def _release_dependencies(
         )
         keys.append(table + ":" + operation_id)
         if step.kind == "promote" and profile.driver_id != "generic-web":
+            from control_plane.odoo_release_recovery import odoo_release_recovery_key
+
+            try:
+                recovery_key = odoo_release_recovery_key(
+                    store.read_odoo_prod_promotion_operation_record(operation_id)
+                )
+            except FileNotFoundError:
+                recovery_key = operation_id + ":failure-recovery"
             recovery_id = build_odoo_prod_rollback_operation_id(
                 product=profile.product,
                 context=next(lane.context for lane in profile.lanes if lane.instance == "prod"),
-                idempotency_key=operation_id + ":failure-recovery",
+                idempotency_key=recovery_key,
                 idempotency_scope=CLIENT_RELEASE_IDEMPOTENCY_SCOPE,
             )
             keys.append("launchplane_odoo_prod_rollback_operations:" + recovery_id)
@@ -787,7 +795,7 @@ def _work_events(
         )
         # Register even unstarted operations before reading them. A subsequent
         # worker write dirties the decision in that same source transaction.
-        index.bind(decision.record_id, _release_dependencies(profile, decision), now=now)
+        index.bind(decision.record_id, _release_dependencies(store, profile, decision), now=now)
         return [
             (
                 step.operation_id,
