@@ -42,12 +42,18 @@ class ProductionBackupNotAdmissible(GenericWebPromotionAdmissionRefused):
         self.reason = reason
 
 
+class BackupCaptureNotAdmissible(click.ClickException):
+    def __init__(self, message: str, *, reason: Literal["expired", "superseded", "busy"]) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 def _backup_admission_refusal(
     message: str, *, reason: Literal["expired", "superseded", "busy"], promotion_action: str
 ) -> click.ClickException:
     if promotion_action == GENERIC_WEB_PROMOTION_BACKUP_ACTION:
         return ProductionBackupNotAdmissible(message, reason=reason)
-    return click.ClickException(message)
+    return BackupCaptureNotAdmissible(message, reason=reason)
 
 
 def backup_capture_freshness_refusal(

@@ -1085,6 +1085,19 @@ def _payload_from_row(row: object) -> PayloadDict:
     return cast(_PayloadRow, row).payload
 
 
+CONTINUATION_LOCK_TIMEOUT = "5s"
+LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+_CONTINUATION_LOCK_HOLDERS_SQL = """
+select l.locktype, l.mode, l.granted, l.classid, l.objid, a.pid, a.application_name,
+       a.backend_type, a.state, a.wait_event_type, a.wait_event, a.xact_start,
+       a.state_change, pg_blocking_pids(a.pid) as blocked_by
+from pg_locks l join pg_stat_activity a on a.pid = l.pid
+where a.datname = current_database() and a.pid <> pg_backend_pid()
+  and (l.locktype = 'advisory' or not l.granted or cardinality(pg_blocking_pids(a.pid)) > 0)
+order by a.pid limit 50
+"""
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -8311,6 +8324,30 @@ class PostgresRecordStore(HumanSessionStore):
             finally:
                 self._disposable_authority_context.observation_read_session = previous
                 session.rollback()
+
+    def _bound_continuation_lock_waits(self, session: Any) -> None:
+        if not self.database_url.startswith("sqlite"):
+            session.execute(text(f"SET LOCAL lock_timeout = '{CONTINUATION_LOCK_TIMEOUT}'"))
+
+    def log_continuation_lock_holders(self) -> None:
+        if self.database_url.startswith("sqlite"):
+            return
+        try:
+            with self._session_factory() as session:
+                session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                rows = [
+                    dict(row._mapping)
+                    for row in session.execute(text(_CONTINUATION_LOCK_HOLDERS_SQL))
+                ]
+        except SQLAlchemyError as error:
+            logging.warning(
+                "continuation_lock_timeout holders unavailable: %s", type(error).__name__
+            )
+            return
+        logging.warning(
+            "continuation_lock_timeout %s",
+            json.dumps({"holders": rows}, default=str, sort_keys=True),
+        )
 
     def _begin_serialized_write(self, session: Any) -> None:
         if self.database_url.startswith("sqlite"):
@@ -18498,6 +18535,7 @@ class PostgresRecordStore(HumanSessionStore):
         root: Path,
         review: BackupContinuationReview,
         actor: str,
+        observed: Any = None,
     ) -> bool:
         from control_plane.client_release_odoo_continuation import qualify_odoo_continuation
         from control_plane.client_release_backup_continuation import BackupContinuationRefused
@@ -18516,6 +18554,7 @@ class PostgresRecordStore(HumanSessionStore):
             expected.request.infrastructure_backup_record_id,
         )
         with self._session_factory() as session:
+            self._bound_continuation_lock_waits(session)
             self._lock_odoo_stable_lane(
                 session,
                 product=expected.product,
@@ -18553,11 +18592,14 @@ class PostgresRecordStore(HumanSessionStore):
                     expected.authorization.release_decision_record_id,
                     review,
                     actor,
+                    observed=observed,
+                    session=session,
                 )
             finally:
                 self._disposable_authority_context.observation_read_session = outer
             if (
-                evidence.operation != expected
+                evidence.recapture is not None
+                or evidence.operation != expected
                 or evidence.digest != review.expected_digest
                 or resumed.previous_attempt != expected
                 or resumed.previous_promotion != evidence.promotion
@@ -19400,6 +19442,7 @@ class PostgresRecordStore(HumanSessionStore):
             return False
         with self._session_factory() as session:
             self._begin_serialized_write(session)
+            self._bound_continuation_lock_waits(session)
             self._lock_product_authority_bundle_write(session)
             if not self._try_production_backup_source_lock(session, _source_key(expected)):
                 raise BackupContinuationRefused("backup_source_busy")

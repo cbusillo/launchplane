@@ -1489,6 +1489,19 @@ refuses continuation. Changed plans, targets, backup evidence or decisions
 invalidate the review digest. Apply repeats qualification under the existing
 lane, product-authority and backup-source locks, rejects competing work and
 draining, and compares the original operation before committing.
+Review and Apply make their live GitHub, calendar and provider reads once,
+before taking any lock. Apply's locked step then only compares database facts
+(acceptance, original operation, recovery pin, drain state, backup freshness and
+use) against that observation, on its own connection. Each lock wait lasts at most five seconds; on expiry it refuses with `backup_continuation_busy`, changes nothing,
+and logs the PostgreSQL lock holders as `continuation_lock_timeout`. That record
+shows database holders only, not the holders' Python stacks.
+
+When the original's verified infrastructure backup has expired or been
+superseded, Review instead returns the release's backup operation, and Apply
+requeues that backup for a fresh capture under the same acceptance, as for
+generic web. After the fresh backup passes, the release worker continues the
+original promotion with the same checks and receipt fields, carrying the backup
+continuation's actor and reason.
 Before the continued worker's first production write, it rechecks the accepted
 versions and original physical target again. Once a write is marked, existing
 unknown-effect reconciliation and protective recovery keep their own fences.
