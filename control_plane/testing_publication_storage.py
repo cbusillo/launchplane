@@ -150,9 +150,7 @@ def _snapshot(
 def read_snapshot(
     store: db.PostgresRecordStore, *, product: str, context: str
 ) -> TestingServingSnapshot:
-    with store._session_factory() as session:
-        store._begin_serialized_write(session)
-        store._lock_product_authority_bundle_write(session)
+    with store.product_authority_bundle_check_session() as session:
         return _snapshot(store, session, product, context)
 
 

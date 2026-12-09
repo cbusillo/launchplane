@@ -349,7 +349,7 @@ def github_api_request(
 def _log_github_refusal(*, method: str, path: str, error: HTTPError) -> None:
     evidence = provider_failure(error)
     logging.getLogger(__name__).warning(
-        "GitHub refused %s %s: status=%s cause=%s secondary_rate_limit=%s headers=%s error=%s",
+        "GitHub refused %s %s status=%s cause=%s secondary_rate_limit=%s headers=%s error=%s",
         method.upper(),
         path.split("?", 1)[0],
         evidence.status_code,

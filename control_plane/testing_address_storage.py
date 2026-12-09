@@ -214,18 +214,14 @@ def check_testing_address_retained_custody(
 
 
 def verify_testing_address_sources(store: PostgresRecordStore, plan: TestingAddressPlan) -> None:
-    with store._session_factory() as session:
-        store._begin_serialized_write(session)
-        store._lock_product_authority_bundle_write(session)
+    with store.product_authority_bundle_check_session() as session:
         check_testing_address_sources(store, session, plan)
 
 
 def verify_testing_address_retained_custody(
     store: PostgresRecordStore, plan: TestingAddressPlan
 ) -> None:
-    with store._session_factory() as session:
-        store._begin_serialized_write(session)
-        store._lock_product_authority_bundle_write(session)
+    with store.product_authority_bundle_check_session() as session:
         check_testing_address_retained_custody(store, session, plan)
 
 
