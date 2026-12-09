@@ -991,7 +991,6 @@ def require_release_approval(
 
 
 def _instant(value: str) -> datetime | None:
-    """A timezone-aware instant, or None when the record cannot establish one."""
     try:
         parsed = datetime.fromisoformat(value)
     except ValueError:
@@ -1004,15 +1003,11 @@ def accepted_release_candidate(
     profile: LaunchplaneProductProfileRecord,
     decision: ReleaseReviewDecisionRecord,
 ) -> tuple[ArtifactIdentityManifest, ReleaseVersion]:
-    """The accepted Odoo build's release identity, recomputed from its manifest and
-    the current website-settings intent."""
     artifact = store.read_artifact_manifest(decision.checklist.candidate.artifact_id)
     return artifact, _odoo_release_version(store, profile, artifact, "testing")
 
 
 class AcceptedReleaseRefused(click.ClickException):
-    """A saved Odoo release decision no longer admits its own build."""
-
     def __init__(
         self, code: Literal["release_record_missing", "release_changed", "release_not_accepted"]
     ):
@@ -1033,12 +1028,6 @@ def accepted_release_source(
     decision: ReleaseReviewDecisionRecord,
     require_publication: bool = True,
 ) -> ReleaseTupleRecord:
-    """Return the testing release an Odoo decision accepted, as testing qualified it then.
-
-    The decision and its saved checklist are the promotion's inputs. A later merge that
-    moves testing, or an unavailable source-control read, cannot change or stop them.
-    Live production, settings and authority facts are still read now.
-    """
     from control_plane.contracts.deployment_record import deployment_record_passed
     from control_plane.release_tuples import build_release_tuple_record_from_artifact_manifest
 
@@ -1079,7 +1068,6 @@ def accepted_release_source(
                 if deployment_record_passed(record)
                 and record.artifact_identity is not None
                 and record.artifact_identity.artifact_id == artifact.artifact_id
-                # A recorded commit must be the accepted one; the manifest binds the rest.
                 and (
                     not re.fullmatch(r"[0-9a-fA-F]{7,40}", record.source_git_ref)
                     or artifact.source_commit.lower().startswith(record.source_git_ref.lower())

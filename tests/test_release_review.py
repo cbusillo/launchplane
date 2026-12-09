@@ -119,7 +119,6 @@ def seed(store: FilesystemRecordStore | PostgresRecordStore) -> None:
                 minted_at="2026-09-23T00:00:00Z",
             )
         )
-    # Testing qualified the candidate before any decision; an accepted release keeps it.
     store.write_deployment_record(
         DeploymentRecord(
             record_id="deployment-testing-1",

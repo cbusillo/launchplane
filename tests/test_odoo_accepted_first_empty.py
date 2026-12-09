@@ -111,7 +111,6 @@ class AcceptedFirstEmptyTests(FirstEmptyInputsFixture):
         self.qualify_testing()
 
     def qualify_testing(self) -> None:
-        """Testing's passing deployment of the build the Client will accept."""
         from control_plane.contracts.deployment_record import DeploymentRecord
         from control_plane.contracts.promotion_record import (
             ArtifactIdentityReference,

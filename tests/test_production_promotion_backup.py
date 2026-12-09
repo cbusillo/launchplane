@@ -244,7 +244,6 @@ class ProductionPromotionBackupTests(unittest.TestCase):
                     )
                 )
 
-            # Testing qualified the candidate before the Client accepted it.
             store.write_deployment_record(
                 DeploymentRecord(
                     record_id="testing-candidate",
@@ -345,7 +344,6 @@ class ProductionPromotionBackupTests(unittest.TestCase):
             testing = store.read_release_tuple_record(
                 context_name=request.context, channel_name="testing"
             )
-            # A decision-bound release takes the accepted build, wherever testing moved.
             decision = kwargs.get("release_decision")
             manifest = store.read_artifact_manifest(
                 decision.checklist.candidate.artifact_id  # type: ignore[attr-defined]
@@ -734,8 +732,6 @@ class ProductionPromotionBackupTests(unittest.TestCase):
                         store.write_product_profile_record(
                             current_profile.model_copy(update={"release_on_acceptance": "held"})
                         )
-                    # Testing moving on alone leaves the accepted release's authority intact;
-                    # pending website settings or a hold still withdraw it mid-cutover.
                     self.assertEqual(
                         client_release_grant_allows(store, authorization),
                         scenario == "testing" and not website_settings,

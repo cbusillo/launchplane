@@ -121,8 +121,6 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         self.assertTrue(capture.terminal_write_committed)
 
     def providers(self, *, decision_inputs: bool = False) -> ExitStack:
-        """Fake providers; ``decision_inputs`` leaves the decision-bound inputs real and
-        fails any GitHub read."""
         stack = ExitStack()
         for module in (
             "workflows.production_promotion_backup",
@@ -351,7 +349,6 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
         )
 
     def move_testing_past_the_acceptance(self) -> None:
-        """A later merge redeploys testing with a build the Client never accepted."""
         testing = self.store.read_release_tuple_record(context_name=CONTEXT, channel_name="testing")
         self.store.write_release_tuple_record(
             testing.model_copy(

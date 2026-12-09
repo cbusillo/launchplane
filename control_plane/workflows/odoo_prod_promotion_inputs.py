@@ -53,7 +53,6 @@ def resolve_odoo_prod_promotion_inputs(
     request: OdooProdPromotionInputsRequest,
     release_decision: ReleaseReviewDecisionRecord | None = None,
 ) -> OdooProdPromotionInputsResult:
-    """Resolve testing's current release, or the exact release a saved decision accepted."""
     if release_decision is not None:
         generic_result = _accepted_inputs(record_store, request, release_decision)
     else:

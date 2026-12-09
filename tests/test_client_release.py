@@ -1044,12 +1044,10 @@ class ClientReleaseTests(ClientReleaseFixture):
                 decision=accepted,
             )
             assert changed_testing is not None
-            # The accepted build, not testing's current one, is what promotes.
             self.assertEqual(changed_testing.blocked_reason, "")
             self.assertEqual(changed_testing.steps[0].status, "pass")
             self.assertEqual(changed_testing.steps[0].operation_id, backup_id)
             self.store.write_release_tuple_record(testing)
-            # A decision-bound refusal is explained, not left as a silent wait.
             self.store.write_odoo_instance_override_record(
                 OdooInstanceOverrideRecord(
                     context=CONTEXT,
@@ -1415,14 +1413,12 @@ class ClientReleaseTests(ClientReleaseFixture):
         self.assertFalse(client_release_grant_allows(self.store, grant))
         self.store.write_product_profile_record(current)
         self.assertTrue(client_release_grant_allows(self.store, grant))
-        # The decision carries its build: a later testing build changes nothing.
         testing = self.store.read_release_tuple_record(context_name=CONTEXT, channel_name="testing")
         self.store.write_release_tuple_record(
             testing.model_copy(update={"artifact_id": "artifact-b"})
         )
         self.assertTrue(client_release_grant_allows(self.store, grant))
         self.store.write_release_tuple_record(testing)
-        # Website settings prepared for the accepted build after acceptance do stop it.
         self.store.write_odoo_instance_override_record(
             OdooInstanceOverrideRecord(
                 context=CONTEXT,
@@ -1438,7 +1434,6 @@ class ClientReleaseTests(ClientReleaseFixture):
             )
         )
         self.assertTrue(client_release_grant_allows(self.store, grant))
-        # A case-only rename is the same repository; a product moved elsewhere is not.
         self.store.write_product_profile_record(
             current.model_copy(update={"repository": current.repository.upper()})
         )

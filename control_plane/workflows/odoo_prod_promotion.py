@@ -160,7 +160,6 @@ def execute_odoo_prod_promotion(
     recovery = persisted_cutover(record_store, cutover_plan)
     accepted_source = None
     if recovery is None and release_decision is not None:
-        # A bound decision approves its own saved build; no testing or GitHub re-read.
         accepted_source = accepted_release_source(
             record_store=record_store,
             profile=record_store.read_product_profile_record(product),

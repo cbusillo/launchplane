@@ -699,7 +699,6 @@ def client_release_grant_allows(
     if decision.release_start == "rollback":
         if profile.driver_id == "generic-web":
             return True
-        # An Odoo rollback grant still requires readable release records.
         try:
             release_version(
                 store=cast(PostgresRecordStore, store), profile=profile, instance="testing"
@@ -708,8 +707,6 @@ def client_release_grant_allows(
             return False
         return True
     try:
-        # An Odoo decision carries its accepted build, so testing may move on; its
-        # identity, website settings included, must still be the accepted one.
         candidate = (
             accepted_release_candidate(cast(ReleaseReviewStore, store), profile, decision)[1]
             if profile.driver_id == "odoo"
@@ -894,7 +891,6 @@ _TESTING_RELEASE_CHANGED_MESSAGE = "Testing has moved to a different version. Qu
 
 
 def _release_needs_testing(views: tuple[ClientReleaseStepView, ...]) -> bool:
-    """A web release reads testing until its promotion or rollback is admitted."""
     next_step = next(view for view in views if view.status != "pass")
     return not (
         next_step.kind == "rollback"
@@ -1103,7 +1099,6 @@ def _release_run_blocked_reason(
             return "The accepted candidate is no longer in production; first live configuration cannot finish."
         return ""
     try:
-        # An Odoo decision carries its accepted build; testing may move on.
         candidate = (
             recorded_generic_web_testing_version(store=cast(Any, store), profile=profile)
             if profile.driver_id == "generic-web" and _release_needs_testing(views)
@@ -2067,8 +2062,6 @@ def _require_current_release(
 ) -> None:
     checklist = decision.checklist
     if profile.driver_id == "odoo":
-        # The decision carries the accepted build and checklist; testing and GitHub
-        # may move on without staling it.
         try:
             accepted_release_source(
                 record_store=store,
@@ -2241,7 +2234,6 @@ def _queue_rollback(
         production = release_version(store=store, profile=profile, instance="prod")
     except (FileNotFoundError, ValueError) as error:
         raise ClientReleaseNotReady("release_record_missing") from error
-    # The drill restores the checklist's production version; testing may move on.
     if production.artifact_id != checklist.candidate.artifact_id:
         raise ClientReleaseNotReady("release_changed")
     target_artifact_id = checklist.production.artifact_id
