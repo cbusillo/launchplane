@@ -295,6 +295,9 @@ def failed_recovery_evidence(
     actor: str,
 ) -> OdooContinuationEvidence | None:
     """A failed recovery to requeue, under recovery authority as automatic recovery runs."""
+    newest = store.list_release_review_decision_records(product=product, limit=1)
+    if not newest or newest[0].record_id != decision_record_id:
+        return None
     covered = _covering_decision(
         store, product, decision_record_id=decision_record_id, recovering=True
     )
@@ -640,12 +643,25 @@ def qualified_current_odoo_target(
         and target.runtime_identity_deployment_record_id == recovered
     ):
         restored = store.read_deployment_record(recovered)
+        original_target, restored_target = baseline.deployed_target, restored.deployed_target
         if (
             not deployment_record_passed(restored)
             or restored.artifact_identity is None
             or baseline.artifact_identity is None
             or restored.artifact_identity.artifact_id != baseline.artifact_identity.artifact_id
             or (restored.context, restored.instance) != (baseline.context, baseline.instance)
+            or original_target is None
+            or restored_target is None
+            or (
+                restored_target.provider_id,
+                restored_target.target_id,
+                restored_target.provider_target_type,
+            )
+            != (
+                original_target.provider_id,
+                original_target.target_id,
+                original_target.provider_target_type,
+            )
         ):
             raise BackupContinuationRefused("odoo_current_target_or_plan_changed")
         baseline = restored

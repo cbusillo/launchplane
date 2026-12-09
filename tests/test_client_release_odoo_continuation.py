@@ -986,6 +986,19 @@ class OdooAcceptedContinuationTests(ClientReleaseFixture, unittest.IsolatedAsync
             self.store.read_odoo_prod_rollback_operation_record(self.recovery_id), again
         )
 
+    async def test_a_newer_decision_stops_the_old_release_recovery(self) -> None:
+        self.run_written_attempt_and_its_recovery()
+        self.store.write_release_review_decision_record(
+            decision(self.store, outcome="changes_requested", date="2026-09-23T05:00:00Z")
+        )
+        self.ready_plan()
+        refused = await self.continuation({"reason": "Fictional superseded recovery"})
+        self.assertEqual(refused.status_code, 409, refused.text)
+        self.assertEqual(
+            self.store.read_odoo_prod_rollback_operation_record(self.recovery_id),
+            self.failed_recovery,
+        )
+
     async def test_a_recovery_with_an_unknown_outcome_never_continues(self) -> None:
         self.run_written_attempt_and_its_recovery()
         self.store.write_odoo_prod_rollback_operation_record(
