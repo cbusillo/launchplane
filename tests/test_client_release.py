@@ -566,6 +566,11 @@ class ClientReleaseTests(ClientReleaseFixture):
                     }
                 )
             )
+            self.store.write_deployment_record(
+                _deployment("deployment-testing-prod", settings.artifact_id).model_copy(
+                    update={"instance": "testing"}
+                )
+            )
         self.store.write_product_profile_record(website_profile())
         self.store.write_odoo_instance_override_record(
             OdooInstanceOverrideRecord(
@@ -907,7 +912,7 @@ class ClientReleaseTests(ClientReleaseFixture):
         (stored,) = self.store.list_release_review_decision_records(product=PRODUCT)
         self.assertEqual(stored.model_copy(update={"release_issue_url": ""}), accepted)
 
-    def test_publication_recovery_does_not_publish_or_release_a_changed_candidate(self) -> None:
+    def test_publication_recovery_publishes_the_saved_decision_after_testing_moves(self) -> None:
         self.switch("promote")
         accepted = self.accept().model_copy(update={"release_issue_url": ""})
         self.store.write_release_review_decision_record(accepted)
@@ -917,42 +922,36 @@ class ClientReleaseTests(ClientReleaseFixture):
         )
         with (
             patch(
-                "control_plane.client_release.publish_release_decision",
-                return_value="https://github.com/example/site/issues/99",
-            ) as publish,
+                "control_plane.client_release.current_release_review",
+                side_effect=AssertionError("An accepted release does not reread GitHub"),
+            ),
+            patch("control_plane.client_release.publish_release_decision") as publish,
+            patch("control_plane.client_release._queue_backup"),
+        ):
+            self.advance()
+        publish.assert_called_once()
+
+    def test_publication_recovery_requires_a_complete_saved_checklist(self) -> None:
+        self.switch("promote")
+        accepted = self.accept()
+        item = accepted.checklist.items[0].model_copy(update={"owner_test_notes": ""})
+        incomplete = accepted.checklist.model_copy(update={"items": (item,)})
+        self.store.write_release_review_decision_record(
+            accepted.model_copy(
+                update={
+                    "checklist": incomplete,
+                    "checklist_digest": checklist_digest(incomplete),
+                    "release_issue_url": "",
+                }
+            )
+        )
+        with (
+            patch("control_plane.client_release.publish_release_decision") as publish,
             patch("control_plane.client_release._queue_backup") as enqueue,
         ):
             self.assertEqual(self.advance(), ())
         publish.assert_not_called()
         enqueue.assert_not_called()
-        (stored,) = self.store.list_release_review_decision_records(product=PRODUCT)
-        self.assertEqual(stored.model_copy(update={"release_issue_url": ""}), accepted)
-
-    def test_publication_recovery_requires_the_current_notes_and_complete_checklist(self) -> None:
-        self.switch("promote")
-        accepted = self.accept().model_copy(update={"release_issue_url": ""})
-        self.store.write_release_review_decision_record(accepted)
-        current = build_release_review(store=self.store, profile=profile(), read=github_read)
-        assert current.checklist is not None
-        item = current.checklist.items[0].model_copy(
-            update={"owner_test_notes": "Check the revised repair prices."}
-        )
-        changed = current.checklist.model_copy(update={"items": (item,)})
-        for review in (
-            current.model_copy(update={"checklist_complete": False}),
-            current.model_copy(
-                update={"checklist": changed, "checklist_digest": checklist_digest(changed)}
-            ),
-        ):
-            with (
-                self.subTest(review=review),
-                patch("control_plane.client_release.current_release_review", return_value=review),
-                patch("control_plane.client_release.publish_release_decision") as publish,
-                patch("control_plane.client_release._queue_backup") as enqueue,
-            ):
-                self.assertEqual(self.advance(), ())
-            publish.assert_not_called()
-            enqueue.assert_not_called()
 
     def test_progress_explains_a_hold_and_clears_it_without_starting_work(self) -> None:
         self.switch("promote")
@@ -1039,10 +1038,10 @@ class ClientReleaseTests(ClientReleaseFixture):
                 decision=accepted,
             )
             assert changed_testing is not None
-            self.assertTrue(changed_testing.blocked_reason)
+            # The accepted build, not testing's current one, is what promotes.
+            self.assertEqual(changed_testing.blocked_reason, "")
             self.assertEqual(changed_testing.steps[0].status, "pass")
             self.assertEqual(changed_testing.steps[0].operation_id, backup_id)
-            self.assertEqual(self.advance(), ())
             self.store.write_release_tuple_record(testing)
             restored = read_client_release_run(
                 store=self.store,
@@ -1113,20 +1112,7 @@ class ClientReleaseTests(ClientReleaseFixture):
         self.switch("promote")
         self.accept()
         cases: dict[str, Callable[[], object]] = {
-            "a later testing build": lambda: self.store.write_release_tuple_record(
-                self.store.read_release_tuple_record(
-                    context_name=CONTEXT, channel_name="testing"
-                ).model_copy(update={"artifact_id": "artifact-newer"})
-            ),
-            "changed test notes": lambda: setattr(
-                self,
-                "review_read",
-                lambda path: (
-                    github_read(path)
-                    if "/compare/" in path
-                    else [{**github_read(path)[0], "body": "## Owner test notes\nNew."}]  # type: ignore[index]
-                ),
-            ),
+            "a changed production": lambda: self.set_prod("artifact-newer"),
             "a newer decision": lambda: self.store.write_release_review_decision_record(
                 decision(self.store, outcome="changes_requested", date="2026-09-23T02:00:00Z")
             ),
@@ -1402,12 +1388,12 @@ class ClientReleaseTests(ClientReleaseFixture):
         self.assertFalse(client_release_grant_allows(self.store, grant))
         self.store.write_product_profile_record(current)
         self.assertTrue(client_release_grant_allows(self.store, grant))
-        # A later testing build stops every step, the drill's rollback included.
+        # The decision carries its build: a later testing build changes nothing.
         testing = self.store.read_release_tuple_record(context_name=CONTEXT, channel_name="testing")
         self.store.write_release_tuple_record(
             testing.model_copy(update={"artifact_id": "artifact-b"})
         )
-        self.assertFalse(client_release_grant_allows(self.store, grant))
+        self.assertTrue(client_release_grant_allows(self.store, grant))
         self.store.write_release_tuple_record(testing)
         self.store.write_product_profile_record(
             current.model_copy(update={"release_on_acceptance": "held"})
@@ -1648,7 +1634,7 @@ class ClientReleaseTests(ClientReleaseFixture):
                     factory.assert_not_called()
 
     def test_fresh_drill_rollback_keeps_start_gates_before_its_own_first_write(self) -> None:
-        for change in ("hold", "testing", "decision"):
+        for change in ("hold", "decision"):
             with self.subTest(change=change):
                 self.setUp()
                 accepted, promotion = self.queued_promotion()
@@ -1660,17 +1646,6 @@ class ClientReleaseTests(ClientReleaseFixture):
                 (rollback_id,) = self.advance()
                 if change == "hold":
                     self.switch("held")
-                elif change == "testing":
-                    self.store.write_release_tuple_record(
-                        self.store.read_release_tuple_record(
-                            context_name=CONTEXT, channel_name="testing"
-                        ).model_copy(
-                            update={
-                                "artifact_id": "artifact-prod",
-                                "repo_shas": {"example/site": BASE},
-                            }
-                        )
-                    )
                 else:
                     self.store.write_release_review_decision_record(
                         decision(

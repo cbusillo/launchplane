@@ -24,6 +24,8 @@ from control_plane.contracts.product_profile_record import (
     ProductLaneProfile,
 )
 from control_plane.contracts.product_review import ProductReviewDecisionRecord
+from control_plane.contracts.deployment_record import DeploymentRecord
+from control_plane.contracts.promotion_record import ArtifactIdentityReference, DeploymentEvidence
 from control_plane.contracts.release_review import ReleaseReviewDecisionRecord, ReleaseReviewStatus
 from control_plane.contracts.release_tuple_record import ReleaseTupleRecord
 from control_plane.release_review import (
@@ -116,6 +118,23 @@ def seed(store: FilesystemRecordStore | PostgresRecordStore) -> None:
                 minted_at="2026-09-23T00:00:00Z",
             )
         )
+    # Testing qualified the candidate before any decision; an accepted release keeps it.
+    store.write_deployment_record(
+        DeploymentRecord(
+            record_id="deployment-testing-1",
+            artifact_identity=ArtifactIdentityReference(artifact_id="artifact-testing"),
+            context="example-site",
+            instance="testing",
+            source_git_ref=HEAD,
+            deploy=DeploymentEvidence(
+                target_name="example-testing",
+                target_type="compose",
+                deploy_mode="dokploy-compose-api",
+                status="pass",
+                finished_at="2026-09-23T00:00:00Z",
+            ),
+        )
+    )
 
 
 def github_read(path: str) -> object:
@@ -278,7 +297,7 @@ class ReleaseReviewTests(unittest.TestCase):
             decision(self.store, outcome="changes_requested", date="2026-09-23T02:00:00Z")
         )
         self.assertFalse(self.review().approved)
-        self.assertEqual(self.store.list_deployment_records(), ())
+        self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     def test_changed_notes_or_owner_invalidate_approval(self) -> None:
         self.store.write_release_review_decision_record(decision(self.store))
@@ -478,7 +497,7 @@ class ReleaseReviewTests(unittest.TestCase):
         self.assertEqual(result.run_status, "blocked")
         backup.assert_not_called()
         promotion.assert_not_called()
-        self.assertEqual(self.store.list_deployment_records(), ())
+        self.assertEqual(self.store.list_deployment_records(instance_name="prod"), ())
 
     def test_sqlite_round_trip(self) -> None:
         store = PostgresRecordStore(

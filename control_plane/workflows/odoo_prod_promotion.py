@@ -4,7 +4,7 @@ from control_plane.contracts.release_review import ReleaseReviewDecisionRecord
 
 from collections.abc import Callable
 from pathlib import Path
-from control_plane.release_review import require_release_approval
+from control_plane.release_review import accepted_release_source, require_release_approval
 from typing import Literal, Protocol
 
 import click
@@ -158,21 +158,27 @@ def execute_odoo_prod_promotion(
     del state_dir, database_url
     product = _resolve_product_profile_key(product=request.product, context=request.context)
     recovery = persisted_cutover(record_store, cutover_plan)
-    current_decision = (
-        release_decision
-        if recovery is not None
-        else require_release_approval(
+    accepted_source = None
+    if recovery is None and release_decision is not None:
+        # A bound decision approves its own saved build; no testing or GitHub re-read.
+        accepted_source = accepted_release_source(
+            record_store=record_store,
+            profile=record_store.read_product_profile_record(product),
+            decision=release_decision,
+        )
+    elif recovery is None:
+        release_decision = require_release_approval(
             control_plane_root=control_plane_root,
             record_store=record_store,
             product=product,
             artifact_id=request.artifact_id,
             source_commit=request.source_git_ref,
         )
-    )
-    release_decision = release_decision or current_decision
     if release_decision is not None and (
         release_decision.product != product
         or release_decision.checklist.candidate.artifact_id != request.artifact_id
+        or accepted_source is not None
+        and release_decision.checklist.candidate.source_commit != request.source_git_ref
     ):
         raise click.ClickException("Release decision differs from the promotion product/artifact.")
     promotion_record_id = _promotion_record_id(
@@ -234,6 +240,7 @@ def execute_odoo_prod_promotion(
             record_store=record_store,
             request=request,
             admitted_plan=recovery.plan if recovery is not None else None,
+            accepted_source=accepted_source,
         )
         if any(
             item.odoo_cutover is not None
@@ -541,11 +548,19 @@ def _read_source_tuple(
     record_store: OdooProdPromotionStore,
     request: OdooProdPromotionRequest,
     admitted_plan: OdooCutoverPlan | None = None,
+    accepted_source: ReleaseTupleRecord | None = None,
 ) -> ReleaseTupleRecord | None:
     if not control_plane_release_tuples.should_mint_release_tuple_for_channel(
         request.from_instance
     ):
         return None
+    if accepted_source is not None and admitted_plan is None:
+        if accepted_source.artifact_id != request.artifact_id or (
+            accepted_source.context,
+            accepted_source.channel,
+        ) != (request.context, request.from_instance):
+            raise click.ClickException("Promotion differs from the accepted release.")
+        return accepted_source
     if admitted_plan is not None:
         if (
             admitted_plan.candidate.artifact_id != request.artifact_id

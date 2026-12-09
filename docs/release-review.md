@@ -379,8 +379,9 @@ not-found, and rate-limit responses are not retried. Each failed attempt logs
 the locally compiled API path without its query, HTTP status (when available),
 exception type, product, attempt, and service trace; provider messages and bodies
 are omitted. If the second read fails, the checklist remains unavailable with
-`github_read_failed` and reload guidance. No cached checklist supplies release
-approval, and no decision, promotion, or other write is retried by this path.
+`github_read_failed` and reload guidance. Only a saved Odoo decision supplies
+its own release approval, as described below; no decision, promotion, or other
+write is retried by this path.
 
 When production and testing have the same complete recorded release identity
 (artifact, source commit, shared inputs and production settings), the review returns
@@ -703,9 +704,15 @@ changes the checklist digest and requires a new decision.
 
 The decision stores the complete checklist and its digest. The digest includes
 the production and candidate artifact and commit, repository, Client identity,
-testing URL, and checklist contents. Promotion recompiles the checklist; changed
-release evidence requires a new decision. Decisions do not expire merely because
-time passes. A later request for changes replaces acceptance of the same
+testing URL, and checklist contents. A generic-web promotion recompiles the
+checklist; changed release evidence requires a new decision. An Odoo release
+takes its promotion inputs from the decision instead: the accepted artifact, its
+manifest and commit, and the saved checklist. It does not read testing's current
+build or GitHub again, so a later merge or a GitHub outage cannot stale or stop
+it. Testing's passing deployment of the accepted artifact must still be on
+record, and every step still rechecks authority, holds, the production baseline
+and target, the release window, website-settings applicability, backup and
+rollback. Decisions do not expire merely because time passes. A later request for changes replaces acceptance of the same
 checklist. Backup and deployment evidence remain independently required.
 
 Recording a decision posts that complete checklist, actor, decision and reason

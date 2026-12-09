@@ -7,7 +7,7 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple, Protocol, cast, Literal, overload
+from typing import Any, NamedTuple, Protocol, cast, Literal, overload
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote
 
@@ -414,38 +414,7 @@ def release_version(
             require_published_testing_release(store, release)
         except (FileNotFoundError, ValueError) as error:
             raise _identity_missing(instance) from error
-
-        sources = sorted(
-            (repository_key(source.repository), source.ref)
-            for source in artifact.addon_sources
-            if repository_key(source.repository) != repository_key(profile.repository)
-        )
-        selectors = sorted(
-            (repository_key(selector.repository), selector.selector, selector.resolved_ref)
-            for selector in artifact.addon_selectors
-            if repository_key(selector.repository) != repository_key(profile.repository)
-        )
-        shared_digest = hashlib.sha256(json.dumps([sources, selectors]).encode()).hexdigest()
-        try:
-            return ReleaseVersion(
-                artifact_id=release.artifact_id,
-                source_commit=artifact.source_commit,
-                shared_addons_digest=shared_digest,
-                website_settings_sha256=(
-                    settings.settings.digest
-                    if (
-                        settings := release_website_settings(
-                            store=store,
-                            profile=profile,
-                            artifact_id=release.artifact_id,
-                            instance=instance,
-                        )
-                    )
-                    else ""
-                ),
-            )
-        except ValueError as error:
-            raise _identity_missing(instance) from error
+        return _odoo_release_version(store, profile, artifact, instance)
     try:
         inventory = (
             qualified_generic_web_source_inventory(store=store, profile=profile, lane=lane)
@@ -461,6 +430,45 @@ def release_version(
     return _generic_web_inventory_release_version(
         store=store, inventory=inventory, profile=profile, instance=instance, context=lane.context
     )
+
+
+def _odoo_release_version(
+    store: ReleaseReviewStore,
+    profile: LaunchplaneProductProfileRecord,
+    artifact: ArtifactIdentityManifest,
+    instance: str,
+) -> ReleaseVersion:
+    sources = sorted(
+        (repository_key(source.repository), source.ref)
+        for source in artifact.addon_sources
+        if repository_key(source.repository) != repository_key(profile.repository)
+    )
+    selectors = sorted(
+        (repository_key(selector.repository), selector.selector, selector.resolved_ref)
+        for selector in artifact.addon_selectors
+        if repository_key(selector.repository) != repository_key(profile.repository)
+    )
+    shared_digest = hashlib.sha256(json.dumps([sources, selectors]).encode()).hexdigest()
+    try:
+        return ReleaseVersion(
+            artifact_id=artifact.artifact_id,
+            source_commit=artifact.source_commit,
+            shared_addons_digest=shared_digest,
+            website_settings_sha256=(
+                settings.settings.digest
+                if (
+                    settings := release_website_settings(
+                        store=store,
+                        profile=profile,
+                        artifact_id=artifact.artifact_id,
+                        instance=instance,
+                    )
+                )
+                else ""
+            ),
+        )
+    except ValueError as error:
+        raise _identity_missing(instance) from error
 
 
 def recorded_generic_web_testing_version(
@@ -979,6 +987,114 @@ def require_release_approval(
     ):
         raise click.ClickException("Promotion no longer matches the approved testing release.")
     return review.latest_decision
+
+
+class AcceptedReleaseRefused(click.ClickException):
+    """A saved Odoo release decision no longer admits its own build."""
+
+    def __init__(
+        self, code: Literal["release_record_missing", "release_changed", "release_not_accepted"]
+    ):
+        super().__init__(
+            {
+                "release_record_missing": "The accepted release has no recorded testing qualification.",
+                "release_changed": "Production or the accepted release changed after the decision.",
+                "release_not_accepted": "The accepted release is no longer approved.",
+            }[code]
+        )
+        self.code = code
+
+
+def accepted_release_source(
+    *,
+    record_store: object,
+    profile: LaunchplaneProductProfileRecord,
+    decision: ReleaseReviewDecisionRecord,
+    require_publication: bool = True,
+) -> ReleaseTupleRecord:
+    """Return the testing release an Odoo decision accepted, as testing qualified it then.
+
+    The decision and its saved checklist are the promotion's inputs. A later merge that
+    moves testing, or an unavailable source-control read, cannot change or stop them.
+    Live production, settings and authority facts are still read now.
+    """
+    from control_plane.contracts.deployment_record import deployment_record_passed
+    from control_plane.release_tuples import build_release_tuple_record_from_artifact_manifest
+
+    store = cast(ReleaseReviewStore, record_store)
+    checklist = decision.checklist
+    latest = store.list_release_review_decision_records(product=profile.product, limit=1)
+    if (
+        profile.driver_id != "odoo"
+        or decision.product != profile.product
+        or checklist.owner_github_id != profile.owner.github_id
+        or checklist_digest(checklist) != decision.checklist_digest
+        or decision.decision not in ("accepted", "temporary_hotfix", "overridden")
+        or require_publication
+        and not decision.release_issue_url
+        or not latest
+        or latest[0].record_id != decision.record_id
+    ):
+        raise AcceptedReleaseRefused("release_not_accepted")
+    lane = next((lane for lane in profile.lanes if lane.instance == "testing"), None)
+    prod_lane = next((lane for lane in profile.lanes if lane.instance == "prod"), None)
+    try:
+        if lane is None or prod_lane is None:
+            raise ReleaseEvidenceUnavailable("testing_lane_missing")
+        production = release_version(store=store, profile=profile, instance="prod")
+        artifact = store.read_artifact_manifest(checklist.candidate.artifact_id)
+        candidate = _odoo_release_version(store, profile, artifact, "testing")
+        qualified = next(
+            (
+                record
+                for record in cast(Any, store).list_deployment_records(
+                    context_name=lane.context,
+                    instance_name="testing",
+                    artifact_id=artifact.artifact_id,
+                )
+                if deployment_record_passed(record)
+                and record.artifact_identity is not None
+                and record.artifact_identity.artifact_id == artifact.artifact_id
+            ),
+            None,
+        )
+    except (FileNotFoundError, ValueError) as error:
+        raise AcceptedReleaseRefused("release_record_missing") from error
+    if production != checklist.production or candidate != checklist.candidate:
+        raise AcceptedReleaseRefused("release_changed")
+    if qualified is None:
+        raise AcceptedReleaseRefused("release_record_missing")
+    reader = getattr(store, "read_odoo_instance_override_record", None)
+    if callable(reader):
+        try:
+            intent = reader(context_name=prod_lane.context, instance_name="prod")
+        except FileNotFoundError:
+            intent = None
+        if intent is not None and (
+            not intent.last_apply.website_settings_verified
+            and (intent.website_settings or intent.last_apply.website_settings)
+            or intent.website_settings is not None
+            and intent.website_settings.artifact_id != artifact.artifact_id
+        ):
+            raise AcceptedReleaseRefused("release_not_accepted")
+    if checklist.website_settings is not None and not matches_production_origin(
+        store, prod_lane, checklist.website_settings
+    ):
+        raise AcceptedReleaseRefused("release_not_accepted")
+    if profile.production_use == "prelaunch" and decision.acceptance_source != "director_standing":
+        from control_plane.odoo_website_indexing import production_origin
+
+        if production_origin(store, profile) != checklist.first_live_origin:
+            raise AcceptedReleaseRefused("release_changed")
+    if decision.decision != "overridden" and checklist_blockers(checklist, profile=profile):
+        raise AcceptedReleaseRefused("release_not_accepted")
+    return build_release_tuple_record_from_artifact_manifest(
+        context_name=lane.context,
+        channel_name="testing",
+        artifact_manifest=artifact,
+        deployment_record_id=qualified.record_id,
+        minted_at=qualified.deploy.finished_at or decision.decided_at,
+    )
 
 
 class ProductionChangeRequiresPromotion(click.ClickException):
