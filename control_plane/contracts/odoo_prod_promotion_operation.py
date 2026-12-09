@@ -239,7 +239,8 @@ class OdooProdPromotionOperationRecord(BaseModel):
             previous = self.previous_attempt
             if (
                 previous.status != "fail"
-                or (previous.result is None) != (self.previous_promotion is None)
+                or bool(previous.result and previous.result.promotion_record_id)
+                != (self.previous_promotion is not None)
                 or (
                     previous.result is not None
                     and self.previous_promotion is not None
@@ -329,6 +330,13 @@ def validate_release_operation_state(record: object, *, label: str) -> None:
             )
     elif cancellation is not None:
         raise ValueError(f"Only cancelled {label} operations can include cancellation.")
+
+
+def odoo_promotion_continuations(record: OdooProdPromotionOperationRecord) -> int:
+    count, previous = 0, record.previous_attempt
+    while previous is not None:
+        count, previous = count + 1, previous.previous_attempt
+    return count
 
 
 def odoo_prod_promotion_request_fingerprint(request: OdooProdPromotionRunRequest) -> str:

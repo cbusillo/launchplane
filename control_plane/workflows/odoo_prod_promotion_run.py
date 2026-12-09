@@ -45,6 +45,7 @@ from control_plane.workflows.odoo_prod_promotion_inputs import (
     OdooProdPromotionInputsRequest,
     OdooProdPromotionInputsResult,
     OdooProdPromotionInputsStore,
+    build_odoo_prod_backup_record_id,
     resolve_odoo_prod_promotion_inputs,
 )
 
@@ -230,6 +231,7 @@ def execute_odoo_prod_promotion_run(
     release_decision: ReleaseReviewDecisionRecord | None = None,
     operation_id: str = "",
     operation_lease_owner: str = "",
+    continuation: int = 0,
 ) -> OdooProdPromotionRunResult:
     """Run one promotion; the durable worker passes checkpoints, the sync route does not.
 
@@ -251,6 +253,17 @@ def execute_odoo_prod_promotion_run(
     )
     release_decision = admission.release_decision
     inputs_result = admission.inputs_result
+    if continuation and continuation_plan is None and inputs_result.backup_record_id:
+        inputs_result = inputs_result.model_copy(
+            update={
+                "backup_record_id": build_odoo_prod_backup_record_id(
+                    context=request.context,
+                    instance=request.to_instance,
+                    request_id=request.request_id,
+                    continuation=continuation,
+                )
+            }
+        )
     if admission.blocked_reason:
         from control_plane.odoo_cutover_plan import cutover_identity
 
