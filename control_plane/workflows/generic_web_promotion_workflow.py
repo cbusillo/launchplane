@@ -10,6 +10,7 @@ from urllib.parse import quote, urlencode
 import click
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from control_plane.contracts.idempotency_record import format_launchplane_mutation_timestamp
 from control_plane.contracts.product_profile_record import BumpLevel as BumpLevel
 from control_plane.contracts.outbox_delivery import (
     OutboxDeliveryRecord,
@@ -20,6 +21,9 @@ from control_plane.workflows.launchplane import (
     resolve_launchplane_github_token,
     launchplane_github_token,
 )
+from control_plane.merge_train_provider_failure import provider_failure, provider_retry_deadline
+
+RATE_LIMIT_RETRY_FLOOR_SECONDS = 60
 
 
 class GenericWebPromotionWorkflowRequest(BaseModel):
@@ -190,15 +194,26 @@ def dispatch_generic_web_promotion_workflow_delivery(
     except click.ClickException as error:
         if error.__cause__ is None:
             return _failed_outbox_delivery(delivery_record, _provider_safe_error_code(error))
-        return retry_outbox_delivery(
-            delivery_record,
-            error_code=_provider_safe_error_code(error),
-        )
+        return _retry_after_provider_failure(delivery_record, error)
     except Exception as error:  # noqa: BLE001 - provider failures remain bounded retries.
-        return retry_outbox_delivery(
-            delivery_record,
-            error_code=_provider_safe_error_code(error),
-        )
+        return _retry_after_provider_failure(delivery_record, error)
+
+
+def _retry_after_provider_failure(
+    record: OutboxDeliveryRecord, error: Exception
+) -> OutboxDeliveryRecord:
+    retry = retry_outbox_delivery(record, error_code=_provider_safe_error_code(error))
+    evidence = provider_failure(error)
+    if not evidence.rate_limited or record.attempt >= record.max_attempts:
+        return retry
+    deadline = provider_retry_deadline(
+        evidence,
+        now=datetime.now(UTC),
+        minimum_seconds=RATE_LIMIT_RETRY_FLOOR_SECONDS * 2 ** max(record.attempt - 1, 0),
+    )
+    return retry.model_copy(
+        update={"next_attempt_at": format_launchplane_mutation_timestamp(deadline)}
+    )
 
 
 def _normalize_bump(value: str) -> BumpLevel:
