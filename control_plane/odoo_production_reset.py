@@ -309,6 +309,25 @@ def require_resettable_lane(store: PostgresRecordStore, product: str, context: s
     return original
 
 
+def recovered_failure(run: Any) -> str:
+    """The failed step's operation when a stopped run's only failure was recovered."""
+    steps = list(run.steps)
+    failed = [index for index, step in enumerate(steps) if step.status == "fail"]
+    if run.state != "stopped" or len(failed) != 1:
+        return ""
+    index = failed[0]
+    recovery = steps[index + 1] if index + 1 < len(steps) else None
+    if (
+        recovery is None
+        or recovery.kind != "recovery"
+        or recovery.status != "pass"
+        or any(step.status != "pass" for step in steps[:index])
+        or any(step.status != "not_started" for step in steps[index + 2 :])
+    ):
+        return ""
+    return str(steps[index].operation_id)
+
+
 def launchplane_release_unsettled(
     store: PostgresRecordStore, profile: LaunchplaneProductProfileRecord, context: str
 ) -> bool:
@@ -316,13 +335,26 @@ def launchplane_release_unsettled(
 
     Finished releases do not block: while the product is prelaunch, its
     production_use record is the one authority that the lane holds nothing to keep.
-    A failed or stopped one may still need reconciliation, so it blocks.
+    A failed or stopped one may still need reconciliation, so it blocks, unless its
+    only failure was recovered by Launchplane's automatic recovery.
     """
     from control_plane.client_release import read_client_release_run
 
+    recovered: set[str] = set()
+    for decision in store.list_release_review_decision_records(product=profile.product):
+        if not decision.release_start:
+            continue
+        run = read_client_release_run(store=store, profile=profile, decision=decision)
+        if run is None or run.state == "passed":
+            continue
+        operation_id = recovered_failure(run)
+        if not operation_id:
+            return True
+        recovered.add(operation_id)
     settled = {"pass", "cancelled"}
-    if any(
+    return any(
         operation.status not in settled
+        and not (operation.status == "fail" and operation.operation_id in recovered)
         for operation in store.list_odoo_prod_promotion_operation_records(
             product=profile.product, context_name=context, instance_name="prod"
         )
@@ -331,15 +363,7 @@ def launchplane_release_unsettled(
         for capture in store.list_verireel_prod_backup_gate_operation_records(
             product=profile.product, context_name=context, instance_name="prod"
         )
-    ):
-        return True
-    for decision in store.list_release_review_decision_records(product=profile.product):
-        if not decision.release_start:
-            continue
-        run = read_client_release_run(store=store, profile=profile, decision=decision)
-        if run is not None and run.state != "passed":
-            return True
-    return False
+    )
 
 
 def _content_sha256(value: object) -> str:
