@@ -142,8 +142,17 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         self.assertEqual(self.production_use(), "prelaunch")
         self.assertTrue(self.protected)
 
-    def complete_deployment(self) -> Any:
-        accepted = self.accept_legacy_first_live()
+    def run_view(self, accepted: Any) -> Any:
+        view = read_client_release_run(
+            store=self.store,
+            profile=self.store.read_product_profile_record(PRODUCT),
+            decision=accepted,
+        )
+        assert view is not None
+        return view
+
+    def complete_deployment(self, accepted: Any = None) -> Any:
+        accepted = accepted or self.accept_legacy_first_live()
         (backup,) = self.advance()
         self.finish(backup)
         (promotion,) = self.advance()
@@ -413,38 +422,16 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         self.assertNotIn("synthetic-secret", result.model_dump_json())
 
     def test_completed_deployment_waits_for_indexing_before_reporting_success(self) -> None:
-        accepted = self.accept_legacy_first_live()
-        (backup,) = self.advance()
-        self.finish(backup)
-        (promotion,) = self.advance()
-        self.finish(promotion)
-        self.set_prod(accepted.checklist.candidate.artifact_id)
-        view = read_client_release_run(
-            store=self.store,
-            profile=self.store.read_product_profile_record(PRODUCT),
-            decision=accepted,
-        )
-        self.assertIsNotNone(view)
-        assert view is not None
-        self.assertEqual(view.state, "waiting")
+        accepted = self.complete_deployment()
+        self.assertEqual(self.run_view(accepted).state, "waiting")
 
     def test_accepted_prelaunch_release_passes_and_stays_prelaunch_and_protected(self) -> None:
         accepted = self.accept_prelaunch().model_copy(update={"decided_at": "2026-12-10T17:45:00Z"})
         self.store.write_release_review_decision_record(accepted)
         self.assertEqual(accepted.checklist.first_live_origin, "")
-        (backup,) = self.advance()
-        self.finish(backup)
-        (promotion,) = self.advance()
-        self.finish(promotion)
-        self.set_prod(accepted.checklist.candidate.artifact_id)
+        self.complete_deployment(accepted)
         self.advance()
-        view = read_client_release_run(
-            store=self.store,
-            profile=self.store.read_product_profile_record(PRODUCT),
-            decision=accepted,
-        )
-        assert view is not None
-        self.assertEqual(view.state, "passed")
+        self.assertEqual(self.run_view(accepted).state, "passed")
         self.assertEqual(self.production_use(), "prelaunch")
         self.assertTrue(self.protected)
 
