@@ -18,6 +18,9 @@ from control_plane.contracts.deploy_target import ProviderTargetRecord
 from control_plane.contracts.dokploy_target_id_record import DokployTargetIdRecord
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
 from control_plane.contracts.release_review import AbsentProduction, ReleaseReviewDecisionRecord
+from control_plane.contracts.verireel_prod_backup_gate_operation import (
+    VeriReelProdBackupGateOperationRecord,
+)
 from control_plane.contracts.runtime_environment_record import (
     RuntimeEnvironmentRecord,
     ScalarValue,
@@ -316,6 +319,18 @@ FIRST_RELEASE_STOPPED_KEY = "first_empty_release_stopped"
 FIRST_RELEASE_ABSENCE_SOURCE = "launchplane:odoo-original-absence"
 
 
+def standalone_capture(capture: VeriReelProdBackupGateOperationRecord) -> bool:
+    """A passed capture no release started: a copy of the guest, not a release or lane custody.
+
+    A failed capture can leave its provider effect unknown, so it still counts.
+    """
+    return (
+        capture.authorization is not None
+        and not capture.authorization.release_decision_record_id
+        and capture.status == "pass"
+    )
+
+
 def first_release_custody(
     store: PostgresRecordStore,
     product: str,
@@ -330,6 +345,8 @@ def first_release_custody(
     for capture in store.list_verireel_prod_backup_gate_operation_records(
         product=product, context_name=context, instance_name="prod"
     ):
+        if standalone_capture(capture):
+            continue
         if capture.authorization is None:
             raise ValueError("An unowned capture protects this original target.")
         identifiers.add(capture.authorization.release_decision_record_id)
@@ -444,6 +461,8 @@ def require_first_release_history(
     for capture in store.list_verireel_prod_backup_gate_operation_records(
         product=product, context_name=context, instance_name="prod"
     ):
+        if standalone_capture(capture):
+            continue
         capture_owner = expected_captures.get(capture.operation_id)
         if (
             capture_owner is None
