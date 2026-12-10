@@ -40,6 +40,7 @@ from control_plane.contracts.odoo_business_hours import (
 )
 from control_plane.contracts.public_hosts import normalize_public_hosts
 from control_plane.odoo_first_empty_inputs import FirstEmptyInputResult, FirstEmptyIntent
+from control_plane.odoo_instance_overrides import ODOO_OVERRIDE_SECRET_ENV_PREFIX
 
 ProductConfigMode = Literal["dry-run", "apply"]
 
@@ -788,12 +789,14 @@ def _product_config_secret_input(
             if runtime_key_safety_environment_class(lane.instance) == "preview"
             else "testing"
         )
-    # The same holds for production: a value entered for its own field is that
-    # lane's supplied production credential, which is what prod_only declares.
+    # A production Odoo config-parameter secret entered for its own field is that
+    # lane's supplied production credential, which its stored reference requires
+    # declared prod_only. Other production secrets keep their copy rules.
     if (
         secret_class is None
         and requirement.integration == "runtime_environment"
         and runtime_key_safety_environment_class(lane.instance) == "prod"
+        and requirement.binding_key.startswith(f"{ODOO_OVERRIDE_SECRET_ENV_PREFIX}CONFIG_PARAM__")
     ):
         secret_class = "prod_only"
     return ProductConfigSecretInput(
