@@ -531,7 +531,6 @@ def build_release_review(
     profile: LaunchplaneProductProfileRecord,
     read: GitHubRead,
     initial_version_test_notes: InitialVersionTestNotes | None = None,
-    standing: bool = False,
 ) -> ReleaseReviewStatus:
     production = release_version(store=store, profile=profile, instance="prod")
     candidate = release_version(store=store, profile=profile, instance="testing")
@@ -553,14 +552,7 @@ def build_release_review(
             )
         except FileNotFoundError:
             pass
-    first_live_origin = ""
-    if profile.driver_id == "odoo" and profile.production_use == "prelaunch" and not standing:
-        from control_plane.odoo_website_indexing import production_origin
-
-        first_live_origin = production_origin(store, profile)
-    if production == candidate and not (
-        stale_settings or settings_readback_failed or first_live_origin
-    ):
+    if production == candidate and not (stale_settings or settings_readback_failed):
         # The complete recorded identity already runs in production. There is
         # nothing to compare or accept; prior decisions/runs remain unchanged.
         checklist = ReleaseChecklist(
@@ -664,7 +656,6 @@ def build_release_review(
         untracked_commits=untracked,
         additional_changes=additional_changes,
         initial_version=initial_version,
-        first_live_origin=first_live_origin,
         production_website_settings=release_website_settings(
             store=store, profile=profile, artifact_id=production.artifact_id, instance="prod"
         ),
@@ -928,7 +919,6 @@ def current_release_review(
                 profile=profile,
                 read=read,
                 initial_version_test_notes=initial_version_test_notes,
-                standing=standing,
             )
         # Provider errors may contain private URLs: log and return only the fixed code.
         except ReleaseEvidenceUnavailable as error:
@@ -1101,7 +1091,7 @@ def accepted_release_source(
         store, prod_lane, checklist.website_settings
     ):
         raise AcceptedReleaseRefused("release_not_accepted")
-    if profile.production_use == "prelaunch" and decision.acceptance_source != "director_standing":
+    if checklist.first_live_origin:
         from control_plane.odoo_website_indexing import production_origin
 
         if production_origin(store, profile) != checklist.first_live_origin:

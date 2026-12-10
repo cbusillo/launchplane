@@ -228,6 +228,9 @@ permits the original operation to retry. Any other image remains unknown.
 Preserve the original request and key for durable reconciliation; never create
 a replacement key to bypass uncertain effects.
 
+An accepted release no longer records a product live; an admin records live
+explicitly at the handoff. The rest of this paragraph applies only to a checklist
+accepted earlier with a bound `first_live_origin`.
 An accepted first-live Odoo release keeps prelaunch protection through forward,
 failed and rollback maintenance. After every required release step passes on
 the exact accepted candidate, its configuration continuation removes the managed
