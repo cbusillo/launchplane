@@ -823,13 +823,15 @@ before the switch existed.
 
 When the product's recorded Client accepts an eligible Odoo or generic-web
 release that is not held, the decision stores `release_start`, fixed at that
-moment. A prelaunch Odoo checklist additionally binds `first_live_origin` and
-tells the Client that acceptance establishes live use after success. Old
-acceptances without that binding cannot start a prelaunch release. Under
-`director_standing`, a recorded Director release request
+moment. An accepted release never records a product live: a prelaunch Odoo
+product stays `prelaunch`, with its crawler protection, after its first and
+later releases. It becomes live only when an admin records that explicitly
+through `POST /v1/product-profiles/{product}/production-use`, when its Client
+starts real business on it, and its noindex is lifted through the explicit
+[website indexing](odoo-website-settings.md#prelaunch-crawler-protection) route.
+Under `director_standing`, a recorded Director release request
 (`POST /v1/release-review/requests`) for the exact versions starts the ordinary
-gated release from standing acceptance instead; its checklist binds no
-`first_live_origin`, so indexing and `production_use` stay prelaunch. Generic-web
+gated release from standing acceptance instead. Generic-web
 prelaunch behavior is unchanged. Recording it starts nothing by itself. Launchplane's Odoo stable worker
 checks about every 30 seconds and queues the same operations the admin's
 Release panel queues:
@@ -843,10 +845,11 @@ Release panel queues:
    the durable provider-operation runner, with a target fence and heartbeat;
    its promotion record names the deployment and automatic rollback outcome.
 
-For a first-live Odoo release, all backup, promotion and rollback-drill steps
-must pass before the indexing-only continuation removes its managed noindex
-element and records `production_use: live`. Failed and rolled-back releases
-retain prelaunch protection. The release waits for configuration completion;
+A checklist accepted before this rule with a bound `first_live_origin` still
+completes as it promised: all backup, promotion and rollback-drill steps must
+pass before the indexing-only continuation removes its managed noindex element
+and records `production_use: live`. New checklists bind no `first_live_origin`.
+Failed and rolled-back releases retain prelaunch protection. The release waits for configuration completion;
 an inverse is stopped. See [native indexing](odoo-website-settings.md#prelaunch-crawler-protection).
 Enabling a real release mode or accepting a first-live candidate remains a
 separately authorized production action.

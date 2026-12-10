@@ -549,11 +549,8 @@ def _covering_decision(
     decision = latest[0]
     if (
         profile.production_use == "prelaunch"
-        and not decision.checklist.first_live_origin
-        and not (
-            decision.acceptance_source == "director_standing"
-            and (recovering or _director_requested(profile, decision.checklist))
-        )
+        and decision.acceptance_source == "director_standing"
+        and not (recovering or _director_requested(profile, decision.checklist))
     ):
         return None
     if (
