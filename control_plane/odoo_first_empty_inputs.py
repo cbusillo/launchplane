@@ -19,7 +19,6 @@ from control_plane.contracts.dokploy_target_id_record import DokployTargetIdReco
 from control_plane.contracts.dokploy_target_record import DokployTargetRecord
 from control_plane.contracts.release_review import AbsentProduction, ReleaseReviewDecisionRecord
 from control_plane.contracts.verireel_prod_backup_gate_operation import (
-    VERIREEL_PROD_BACKUP_GATE_TERMINAL_OPERATION_STATUSES,
     VeriReelProdBackupGateOperationRecord,
 )
 from control_plane.contracts.runtime_environment_record import (
@@ -321,11 +320,14 @@ FIRST_RELEASE_ABSENCE_SOURCE = "launchplane:odoo-original-absence"
 
 
 def standalone_capture(capture: VeriReelProdBackupGateOperationRecord) -> bool:
-    """A finished capture no release started: a copy of the guest, not a release or lane custody."""
+    """A passed capture no release started: a copy of the guest, not a release or lane custody.
+
+    A failed capture can leave its provider effect unknown, so it still counts.
+    """
     return (
         capture.authorization is not None
         and not capture.authorization.release_decision_record_id
-        and capture.status in VERIREEL_PROD_BACKUP_GATE_TERMINAL_OPERATION_STATUSES
+        and capture.status == "pass"
     )
 
 

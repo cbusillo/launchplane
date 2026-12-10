@@ -434,10 +434,14 @@ class ResettableLaneTests(ResettableLaneFixture):
             with self.assertRaises(ValueError):
                 require_resettable_lane(self.store, self.profile.product, self.context)
 
-    def test_a_finished_capture_no_release_started_does_not_own_the_lane(self) -> None:
+    def test_a_passed_capture_no_release_started_does_not_own_the_lane(self) -> None:
         def captures(status: str, decision: str = "") -> tuple[SimpleNamespace, ...]:
             authorization = SimpleNamespace(release_decision_record_id=decision)
-            return (SimpleNamespace(status=status, authorization=authorization),)
+            return (
+                SimpleNamespace(
+                    status=status, authorization=authorization, backup_record_id="capture-backup"
+                ),
+            )
 
         with patch.object(
             self.store,
@@ -445,10 +449,24 @@ class ResettableLaneTests(ResettableLaneFixture):
             return_value=captures("pass"),
         ):
             require_resettable_lane(self.store, self.profile.product, self.context)
+            promotion = SimpleNamespace(
+                backup_record_id="", backup_gate=SimpleNamespace(evidence={})
+            )
+            for used_as in ("backup_record_id", "infrastructure_backup_record_id"):
+                with self.subTest(f"a promotion used it as {used_as}"):
+                    promotion.backup_gate.evidence = {used_as: "capture-backup"}
+                    with patch.object(
+                        self.store, "list_promotion_records", return_value=(promotion,)
+                    ):
+                        with self.assertRaises(ValueError):
+                            require_resettable_lane(self.store, self.profile.product, self.context)
         owners = {
             "unfinished": captures("running"),
+            "failed": captures("fail"),
             "a release's capture": captures("pass", "accepted-release"),
-            "no authorization": (SimpleNamespace(status="pass", authorization=None),),
+            "no authorization": (
+                SimpleNamespace(status="pass", authorization=None, backup_record_id="b"),
+            ),
         }
         for name, operations in owners.items():
             with self.subTest(name):

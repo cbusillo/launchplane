@@ -317,6 +317,16 @@ def launchplane_released_production(store: PostgresRecordStore, product: str, co
         stopped_marker = bool(inventory.post_deploy_update.evidence.get(FIRST_RELEASE_STOPPED_KEY))
     except FileNotFoundError:
         stopped_marker = False
+    promoted_backups = {
+        backup
+        for promotion in store.list_promotion_records(context_name=context, to_instance_name="prod")
+        for backup in (
+            promotion.backup_record_id,
+            promotion.backup_gate.evidence.get("backup_record_id"),
+            promotion.backup_gate.evidence.get("infrastructure_backup_record_id"),
+        )
+        if backup
+    }
     return (
         stopped_marker
         or bool(
@@ -325,7 +335,7 @@ def launchplane_released_production(store: PostgresRecordStore, product: str, co
             )
         )
         or any(
-            not standalone_capture(capture)
+            not standalone_capture(capture) or capture.backup_record_id in promoted_backups
             for capture in store.list_verireel_prod_backup_gate_operation_records(
                 product=product, context_name=context, instance_name="prod"
             )
