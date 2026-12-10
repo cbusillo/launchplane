@@ -49,7 +49,9 @@ A timeout, foreign deployment, changed placement, incomplete witness or
 concurrent inventory write retains the original operation for reconciliation
 rather than replaying it or deleting data.
 
-The drill then takes its second infrastructure capture and a real logical
+A release onto absent production always runs this drill, including the first
+release after a prelaunch reset; the once-per-product drill rule applies only to
+later releases. The drill then takes its second infrastructure capture and a real logical
 database/filestore backup against the retained stopped web container and running
 script runner. If the stopped web container is gone, the backup still runs: the
 stack is first proved again, before and after the capture, to hold only the
@@ -100,7 +102,8 @@ Director agent runs a dry run, then within five minutes applies its
 that is Live or not recorded `prelaunch`, whose data authority is not
 `resettable` with `empty` rebuilds allowed, that is protected (staff hold,
 recorded use, only-copy data, shared resources or ownership), or that an
-unfinished release, promotion, capture or production operation still owns.
+release, promotion, capture or production operation that has not finished
+cleanly (a failed or stopped one may still need reconciliation) still owns.
 The product's `production_use` record is the one authority: while it is
 `prelaunch`, the lane can be reset even after an accepted release, and once a
 release records it `live` the reset refuses. Finished operation history stays.

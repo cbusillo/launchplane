@@ -436,7 +436,7 @@ class ResettableLaneTests(ResettableLaneFixture):
             "list_odoo_prod_promotion_operation_records": (SimpleNamespace(status="pass"),),
             "list_verireel_prod_backup_gate_operation_records": (
                 SimpleNamespace(status="pass"),
-                SimpleNamespace(status="fail"),
+                SimpleNamespace(status="cancelled"),
             ),
         }
         self.store.write_backup_gate_record(
@@ -475,7 +475,9 @@ class ResettableLaneTests(ResettableLaneFixture):
                     "list_odoo_prod_promotion_operation_records",
                     "reconciliation_required",
                 ),
+                "failed promotion": ("list_odoo_prod_promotion_operation_records", "fail"),
                 "capture": ("list_verireel_prod_backup_gate_operation_records", "running"),
+                "failed capture": ("list_verireel_prod_backup_gate_operation_records", "fail"),
             }
             for name, (listing, status) in unfinished.items():
                 with self.subTest(name):
@@ -484,7 +486,7 @@ class ResettableLaneTests(ResettableLaneFixture):
                     ):
                         with self.assertRaises(ValueError):
                             require_resettable_lane(self.store, self.profile.product, self.context)
-            for state in ("waiting", "running"):
+            for state in ("waiting", "running", "stopped"):
                 with self.subTest(release=state):
                     with patch(
                         "control_plane.client_release.read_client_release_run",

@@ -297,8 +297,8 @@ def require_resettable_lane(store: PostgresRecordStore, product: str, context: s
         or not lane.odoo_data_policy.allows_rebuild_source("empty")
     ):
         raise ValueError("Only a never-live production lane recorded as resettable can be reset.")
-    if launchplane_release_in_progress(store, original.profile, context):
-        raise ValueError("A release, promotion or capture on this lane has not finished.")
+    if launchplane_release_unsettled(store, original.profile, context):
+        raise ValueError("A release, promotion or capture on this lane has not finished cleanly.")
     require_no_held_production_target_work(
         store, context=context, target_id=original.target_id.target_id
     )
@@ -309,39 +309,37 @@ def require_resettable_lane(store: PostgresRecordStore, product: str, context: s
     return original
 
 
-def launchplane_release_in_progress(
+def launchplane_release_unsettled(
     store: PostgresRecordStore, profile: LaunchplaneProductProfileRecord, context: str
 ) -> bool:
-    """A release, promotion or capture on the lane that has not finished.
+    """A release, promotion or capture on the lane that has not finished cleanly.
 
     Finished releases do not block: while the product is prelaunch, its
     production_use record is the one authority that the lane holds nothing to keep.
+    A failed or stopped one may still need reconciliation, so it blocks.
     """
     from control_plane.client_release import read_client_release_run
-    from control_plane.contracts.odoo_prod_promotion_operation import (
-        ODOO_PROD_PROMOTION_TERMINAL_OPERATION_STATUSES,
-    )
-    from control_plane.contracts.verireel_prod_backup_gate_operation import (
-        VERIREEL_PROD_BACKUP_GATE_TERMINAL_OPERATION_STATUSES,
-    )
 
+    settled = {"pass", "cancelled"}
     if any(
-        operation.status not in ODOO_PROD_PROMOTION_TERMINAL_OPERATION_STATUSES
+        operation.status not in settled
         for operation in store.list_odoo_prod_promotion_operation_records(
             product=profile.product, context_name=context, instance_name="prod"
         )
     ) or any(
-        capture.status not in VERIREEL_PROD_BACKUP_GATE_TERMINAL_OPERATION_STATUSES
+        capture.status not in settled
         for capture in store.list_verireel_prod_backup_gate_operation_records(
             product=profile.product, context_name=context, instance_name="prod"
         )
     ):
         return True
-    latest = store.list_release_review_decision_records(product=profile.product, limit=1)
-    if not latest or not latest[0].release_start:
-        return False
-    run = read_client_release_run(store=store, profile=profile, decision=latest[0])
-    return run is not None and run.state in {"waiting", "running"}
+    for decision in store.list_release_review_decision_records(product=profile.product):
+        if not decision.release_start:
+            continue
+        run = read_client_release_run(store=store, profile=profile, decision=decision)
+        if run is not None and run.state != "passed":
+            return True
+    return False
 
 
 def _content_sha256(value: object) -> str:
