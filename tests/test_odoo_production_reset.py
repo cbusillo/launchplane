@@ -482,7 +482,9 @@ class ResettableLaneTests(ResettableLaneFixture):
             for name, (listing, status) in unfinished.items():
                 with self.subTest(name):
                     with patch.object(
-                        self.store, listing, return_value=(SimpleNamespace(status=status),)
+                        self.store,
+                        listing,
+                        return_value=(SimpleNamespace(status=status, operation_id="unrelated-op"),),
                     ):
                         with self.assertRaises(ValueError):
                             require_resettable_lane(self.store, self.profile.product, self.context)
@@ -490,9 +492,66 @@ class ResettableLaneTests(ResettableLaneFixture):
                 with self.subTest(release=state):
                     with patch(
                         "control_plane.client_release.read_client_release_run",
-                        return_value=SimpleNamespace(state=state),
+                        return_value=SimpleNamespace(state=state, steps=[]),
                     ):
                         with self.assertRaises(ValueError):
+                            require_resettable_lane(self.store, self.profile.product, self.context)
+            step = SimpleNamespace
+            recovered = SimpleNamespace(
+                state="stopped",
+                steps=[
+                    step(kind="backup", status="pass", operation_id="backup-op"),
+                    step(kind="promote", status="fail", operation_id="promote-op"),
+                    step(kind="recovery", status="pass", operation_id="recovery-op"),
+                    step(kind="rollback", status="not_started", operation_id="rollback-op"),
+                ],
+            )
+            unrecovered = SimpleNamespace(
+                state="stopped", steps=[*recovered.steps[:2], *recovered.steps[3:]]
+            )
+            from control_plane.contracts.release_review import AbsentProduction
+
+            first_release = SimpleNamespace(
+                decision="accepted",
+                release_start="promote_with_rollback_drill",
+                checklist=SimpleNamespace(production=AbsentProduction.model_construct()),
+            )
+            later_release = SimpleNamespace(
+                decision="accepted",
+                release_start="promote_with_rollback_drill",
+                checklist=SimpleNamespace(production=SimpleNamespace(artifact_id="earlier")),
+            )
+            failed = (SimpleNamespace(status="fail", operation_id="promote-op"),)
+            other = (SimpleNamespace(status="fail", operation_id="other-op"),)
+            for name, decision, run, promotions, refused in (
+                ("recovered", first_release, recovered, failed, False),
+                ("recovered later release", later_release, recovered, failed, True),
+                ("unrecovered", first_release, unrecovered, failed, True),
+                ("another failure", first_release, recovered, other, True),
+            ):
+                with self.subTest(name):
+                    with (
+                        patch.object(
+                            self.store,
+                            "list_release_review_decision_records",
+                            return_value=(decision,),
+                        ),
+                        patch(
+                            "control_plane.client_release.read_client_release_run",
+                            return_value=run,
+                        ),
+                        patch.object(
+                            self.store,
+                            "list_odoo_prod_promotion_operation_records",
+                            return_value=promotions,
+                        ),
+                    ):
+                        if refused:
+                            with self.assertRaises(ValueError):
+                                require_resettable_lane(
+                                    self.store, self.profile.product, self.context
+                                )
+                        else:
                             require_resettable_lane(self.store, self.profile.product, self.context)
 
     def test_retiring_records_clears_production_history_and_keeps_them_in_the_receipt(

@@ -105,7 +105,8 @@ that is Live or not recorded `prelaunch`, whose data authority is not
 `resettable` with `empty` rebuilds allowed, that is protected (staff hold,
 recorded use, only-copy data, shared resources or ownership), or that an
 release, promotion, capture or production operation that has not finished
-cleanly (a failed or stopped one may still need reconciliation) still owns.
+cleanly (a failed or stopped one may still need reconciliation, unless its only
+failure was followed by a passing automatic recovery) still owns.
 The product's `production_use` record is the one authority: while it is
 `prelaunch`, the lane can be reset even after an accepted release, and once a
 release records it `live` the reset refuses. Finished operation history stays.
