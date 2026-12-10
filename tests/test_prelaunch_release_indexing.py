@@ -76,8 +76,21 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         with patch.object(test_release_review, "profile", return_value=current):
             return super().accept()
 
-    def test_accepted_candidate_becomes_live_only_after_last_passing_release_step(self) -> None:
+    def accept_legacy_first_live(self) -> ReleaseReviewDecisionRecord:
+        from control_plane.release_review import checklist_digest
+
         accepted = self.accept_prelaunch()
+        checklist = accepted.checklist.model_copy(
+            update={"first_live_origin": "https://example.test"}
+        )
+        legacy = accepted.model_copy(
+            update={"checklist": checklist, "checklist_digest": checklist_digest(checklist)}
+        )
+        self.store.write_release_review_decision_record(legacy)
+        return legacy
+
+    def test_accepted_candidate_becomes_live_only_after_last_passing_release_step(self) -> None:
+        accepted = self.accept_legacy_first_live()
         self.assertEqual(accepted.checklist.first_live_origin, "https://example.test")
         (backup,) = self.advance()
         self.assertTrue(self.protected)
@@ -92,7 +105,7 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         self.assertFalse(self.protected)
 
     def test_failed_release_keeps_prelaunch_protection(self) -> None:
-        self.accept_prelaunch()
+        self.accept_legacy_first_live()
         (backup,) = self.advance()
         self.finish(backup)
         (promotion,) = self.advance()
@@ -102,7 +115,7 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         self.assertTrue(self.protected)
 
     def test_held_release_does_not_start_or_remove_protection(self) -> None:
-        self.accept_prelaunch()
+        self.accept_legacy_first_live()
         self.switch("held")
         self.assertEqual(self.advance(), ())
         self.assertEqual(self.production_use(), "prelaunch")
@@ -110,7 +123,7 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
 
     def test_drill_rollback_remains_prelaunch_until_final_promotion_passes(self) -> None:
         self.switch("promote_with_rollback_drill")
-        accepted = self.accept_prelaunch()
+        accepted = self.accept_legacy_first_live()
         for artifact in (
             None,
             accepted.checklist.candidate.artifact_id,
@@ -129,8 +142,17 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         self.assertEqual(self.production_use(), "prelaunch")
         self.assertTrue(self.protected)
 
-    def complete_deployment(self) -> Any:
-        accepted = self.accept_prelaunch()
+    def run_view(self, accepted: Any) -> Any:
+        view = read_client_release_run(
+            store=self.store,
+            profile=self.store.read_product_profile_record(PRODUCT),
+            decision=accepted,
+        )
+        assert view is not None
+        return view
+
+    def complete_deployment(self, accepted: Any = None) -> Any:
+        accepted = accepted or self.accept_legacy_first_live()
         (backup,) = self.advance()
         self.finish(backup)
         (promotion,) = self.advance()
@@ -400,30 +422,23 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         self.assertNotIn("synthetic-secret", result.model_dump_json())
 
     def test_completed_deployment_waits_for_indexing_before_reporting_success(self) -> None:
-        accepted = self.accept_prelaunch()
-        (backup,) = self.advance()
-        self.finish(backup)
-        (promotion,) = self.advance()
-        self.finish(promotion)
-        self.set_prod(accepted.checklist.candidate.artifact_id)
-        view = read_client_release_run(
-            store=self.store,
-            profile=self.store.read_product_profile_record(PRODUCT),
-            decision=accepted,
-        )
-        self.assertIsNotNone(view)
-        assert view is not None
-        self.assertEqual(view.state, "waiting")
+        accepted = self.complete_deployment()
+        self.assertEqual(self.run_view(accepted).state, "waiting")
 
-    def test_acceptance_without_first_live_binding_never_starts_a_prelaunch_release(self) -> None:
-        from control_plane.release_review import checklist_digest
+    def test_accepted_prelaunch_release_passes_and_stays_prelaunch_and_protected(self) -> None:
+        accepted = self.accept_prelaunch().model_copy(update={"decided_at": "2026-12-10T17:45:00Z"})
+        self.store.write_release_review_decision_record(accepted)
+        self.assertEqual(accepted.checklist.first_live_origin, "")
+        self.complete_deployment(accepted)
+        self.advance()
+        self.assertEqual(self.run_view(accepted).state, "passed")
+        self.assertEqual(self.production_use(), "prelaunch")
+        self.assertTrue(self.protected)
 
+    def test_unbound_prelaunch_acceptance_from_before_the_change_never_starts(self) -> None:
         accepted = self.accept_prelaunch()
-        checklist = accepted.checklist.model_copy(update={"first_live_origin": ""})
         self.store.write_release_review_decision_record(
-            accepted.model_copy(
-                update={"checklist": checklist, "checklist_digest": checklist_digest(checklist)}
-            )
+            accepted.model_copy(update={"decided_at": "2026-12-10T17:44:59Z"})
         )
         self.assertEqual(self.advance(), ())
         self.assertTrue(self.protected)
@@ -527,7 +542,6 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
                 store=cast(ReleaseReviewStore, cast(object, self.store)),
                 profile=kwargs["profile"],
                 read=self.review_read,
-                standing=kwargs.get("standing", False),
             )
 
         with (
