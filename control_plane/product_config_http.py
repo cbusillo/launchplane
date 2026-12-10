@@ -788,6 +788,14 @@ def _product_config_secret_input(
             if runtime_key_safety_environment_class(lane.instance) == "preview"
             else "testing"
         )
+    # The same holds for production: a value entered for its own field is that
+    # lane's supplied production credential, which is what prod_only declares.
+    if (
+        secret_class is None
+        and requirement.integration == "runtime_environment"
+        and runtime_key_safety_environment_class(lane.instance) == "prod"
+    ):
+        secret_class = "prod_only"
     return ProductConfigSecretInput(
         scope="context_instance",
         context=lane.context,

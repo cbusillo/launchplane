@@ -431,6 +431,45 @@ class PrivateTestingIntegrationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ProductEnvironmentConfigApplyEnvelope.model_validate(rejected)
 
+    def test_environment_form_declares_a_production_value_production_only(self) -> None:
+        profile = integration_profile("printnode.api_key")
+        profile = profile.model_copy(
+            update={
+                "expected_config": profile.expected_config.model_copy(
+                    update={
+                        "managed_secret_bindings": tuple(
+                            item.model_copy(update={"instance": "prod"})
+                            for item in profile.expected_config.managed_secret_bindings
+                        )
+                    }
+                )
+            }
+        )
+        request = ProductEnvironmentConfigApplyEnvelope.model_validate(
+            {
+                "mode": "dry-run",
+                "reason": "Production key supplied for this lane",
+                "managed_secrets": [
+                    {
+                        "integration": "runtime_environment",
+                        "binding_key": config_parameter_secret_env_key("printnode.api_key"),
+                        "value": "inert-private-test-value",
+                    }
+                ],
+            }
+        )
+        self.assertEqual(profile.lanes[1].instance, "prod")
+        translated = product_environment_config_apply_request(
+            profile=profile,
+            lane=profile.lanes[1],
+            request=request,
+            integration_key_markers=("ACME",),
+        )
+        self.assertEqual(translated.secrets[0].secret_class, "prod_only")
+        self.assertEqual(
+            (translated.secrets[0].context, translated.secrets[0].instance), ("cm", "prod")
+        )
+
     def test_new_parameter_reference_uses_existing_delivery_without_reading_values(self) -> None:
         for sql in (False, True):
             for key in ("printnode.api_key", "acme.api_token"):
