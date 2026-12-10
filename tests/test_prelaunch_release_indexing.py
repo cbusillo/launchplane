@@ -429,7 +429,8 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         self.assertEqual(view.state, "waiting")
 
     def test_accepted_prelaunch_release_passes_and_stays_prelaunch_and_protected(self) -> None:
-        accepted = self.accept_prelaunch()
+        accepted = self.accept_prelaunch().model_copy(update={"decided_at": "2026-12-10T17:45:00Z"})
+        self.store.write_release_review_decision_record(accepted)
         self.assertEqual(accepted.checklist.first_live_origin, "")
         (backup,) = self.advance()
         self.finish(backup)
@@ -445,6 +446,14 @@ class PrelaunchReleaseTests(release.ClientReleaseFixture):
         assert view is not None
         self.assertEqual(view.state, "passed")
         self.assertEqual(self.production_use(), "prelaunch")
+        self.assertTrue(self.protected)
+
+    def test_unbound_prelaunch_acceptance_from_before_the_change_never_starts(self) -> None:
+        accepted = self.accept_prelaunch()
+        self.store.write_release_review_decision_record(
+            accepted.model_copy(update={"decided_at": "2026-12-10T17:44:59Z"})
+        )
+        self.assertEqual(self.advance(), ())
         self.assertTrue(self.protected)
 
     def request_release(self) -> None:

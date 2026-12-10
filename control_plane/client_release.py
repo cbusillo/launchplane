@@ -202,6 +202,7 @@ _DRILL_STEPS = (
     ClientReleaseStep("promote", 2),
 )
 ROLLBACK_DRILL_CODE_CHANGED_AT = "2026-10-24T19:25:37Z"
+PRELAUNCH_ACCEPTANCE_WITHOUT_FIRST_LIVE_SINCE = "2026-12-10T17:45:00Z"
 
 
 class ClientReleaseFailureView(BaseModel):
@@ -354,16 +355,18 @@ def _product_drill_passed(store: object, profile: LaunchplaneProductProfileRecor
     return False
 
 
-def _drill_predates_rollback_code(decision: ReleaseReviewDecisionRecord) -> bool:
+def _decided_before(decision: ReleaseReviewDecisionRecord, moment: str) -> bool:
     try:
         decided_at = parse_launchplane_mutation_timestamp(
             decision.decided_at, field_name="decided_at"
         )
     except ValueError:
         return True
-    return decided_at < parse_launchplane_mutation_timestamp(
-        ROLLBACK_DRILL_CODE_CHANGED_AT, field_name="rollback_drill_code_changed_at"
-    )
+    return decided_at < parse_launchplane_mutation_timestamp(moment, field_name="moment")
+
+
+def _drill_predates_rollback_code(decision: ReleaseReviewDecisionRecord) -> bool:
+    return _decided_before(decision, ROLLBACK_DRILL_CODE_CHANGED_AT)
 
 
 def client_release_grant(
@@ -551,6 +554,13 @@ def _covering_decision(
         profile.production_use == "prelaunch"
         and decision.acceptance_source == "director_standing"
         and not (recovering or _director_requested(profile, decision.checklist))
+    ):
+        return None
+    if (
+        profile.production_use == "prelaunch"
+        and decision.acceptance_source != "director_standing"
+        and not decision.checklist.first_live_origin
+        and _decided_before(decision, PRELAUNCH_ACCEPTANCE_WITHOUT_FIRST_LIVE_SINCE)
     ):
         return None
     if (
