@@ -759,6 +759,17 @@ def product_environment_config_apply_request(
     )
 
 
+def _supplied_production_config_parameter_secret(
+    requirement: ProductSecretConfigRequirement, lane: ProductLaneProfile
+) -> bool:
+    """The production lane's own Odoo config-parameter credential, which its stored reference needs declared prod_only."""
+    return (
+        requirement.integration == "runtime_environment"
+        and runtime_key_safety_environment_class(lane.instance) == "prod"
+        and requirement.binding_key.startswith(f"{ODOO_OVERRIDE_SECRET_ENV_PREFIX}CONFIG_PARAM__")
+    )
+
+
 def _product_config_secret_input(
     *,
     requirement: ProductSecretConfigRequirement,
@@ -789,15 +800,7 @@ def _product_config_secret_input(
             if runtime_key_safety_environment_class(lane.instance) == "preview"
             else "testing"
         )
-    # A production Odoo config-parameter secret entered for its own field is that
-    # lane's supplied production credential, which its stored reference requires
-    # declared prod_only. Other production secrets keep their copy rules.
-    if (
-        secret_class is None
-        and requirement.integration == "runtime_environment"
-        and runtime_key_safety_environment_class(lane.instance) == "prod"
-        and requirement.binding_key.startswith(f"{ODOO_OVERRIDE_SECRET_ENV_PREFIX}CONFIG_PARAM__")
-    ):
+    if secret_class is None and _supplied_production_config_parameter_secret(requirement, lane):
         secret_class = "prod_only"
     return ProductConfigSecretInput(
         scope="context_instance",
