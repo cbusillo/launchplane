@@ -13,6 +13,7 @@ from control_plane.generic_web_release_settings import requires_initial_settings
 from control_plane.release_invitation import (
     _accepted_release_in_progress,
     _client_release_requests_enabled,
+    prelaunch_odoo_first_release,
     _last_client_decision,
     _ready,
     publish_release_invitation,
@@ -75,6 +76,7 @@ def record_release_request(
             profile=profile,
             control_plane_root=control_plane_root,
             initial_version_test_notes=initial_notes,
+            include_prelaunch=prelaunch_odoo_first_release(profile),
         )
         if (
             review.checklist is None
