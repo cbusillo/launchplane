@@ -822,7 +822,10 @@ def publish_release_invitation(
             if store.read_product_profile_record(profile.product) != profile:
                 return False
             latest = current_release_review(
-                control_plane_root=control_plane_root, record_store=store, profile=profile
+                control_plane_root=control_plane_root,
+                record_store=store,
+                profile=profile,
+                include_prelaunch=prelaunch_odoo_first_release(profile),
             )
             if (
                 not _ready(latest, profile)
@@ -1272,7 +1275,10 @@ def adopt_release_invitation(
     """Attest an admin-selected existing request with no mention or original edit."""
     with store.release_review_publication_lock(record_id=f"invitation:{profile.product}"):
         review = current_release_review(
-            control_plane_root=control_plane_root, record_store=store, profile=profile
+            control_plane_root=control_plane_root,
+            record_store=store,
+            profile=profile,
+            include_prelaunch=prelaunch_odoo_first_release(profile),
         )
         if (
             not _ready(review, profile)
@@ -1356,7 +1362,10 @@ def adopt_release_invitation(
             if existing:
                 return True
             latest = current_release_review(
-                control_plane_root=control_plane_root, record_store=store, profile=profile
+                control_plane_root=control_plane_root,
+                record_store=store,
+                profile=profile,
+                include_prelaunch=prelaunch_odoo_first_release(profile),
             )
             if (
                 not _ready(latest, profile)

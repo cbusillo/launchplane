@@ -2110,14 +2110,21 @@ class ReleaseInvitationTests(unittest.TestCase):
         self.assertEqual(self.issues, [])
 
     def test_prelaunch_odoo_client_is_asked_to_accept_its_release(self) -> None:
+        from control_plane.contracts.release_review import ReleaseReviewStatus
+
         self.profile = profile().model_copy(update={"production_use": "prelaunch"})
         self.store.write_product_profile_record(self.profile)
+
+        def prelaunch_review(**kwargs: Any) -> ReleaseReviewStatus:
+            if kwargs.get("include_prelaunch"):
+                return self.review
+            return ReleaseReviewStatus(required=False, approved=True)
+
         with patch(
             "control_plane.release_invitation.current_release_review",
-            return_value=self.review,
-        ) as review:
+            side_effect=prelaunch_review,
+        ):
             self.publish()
-        self.assertTrue(any(call.kwargs.get("include_prelaunch") for call in review.call_args_list))
         self.assertEqual(len(self.posts), 1)
 
     def test_no_client_retired_and_standing_acceptance_do_not_message(self) -> None:
