@@ -313,9 +313,9 @@ def release_start_for_acceptance(
     """How a Client's acceptance recorded now runs; "" when it starts nothing.
 
     An eligible Odoo or generic-web product with a prod lane starts a release.
-    Odoo's first live release is explicit in its checklist. A product drills once:
-    after a release's drill passed, later ones
-    only promote.
+    Odoo's first live release is explicit in its checklist and always drills,
+    including after a prelaunch reset. Otherwise a product drills once: after a
+    release's drill passed, later ones only promote.
     """
 
     mode = profile.release_on_acceptance
@@ -329,11 +329,11 @@ def release_start_for_acceptance(
         return ""
     if mode == "director_standing":
         mode = "promote_with_rollback_drill"
-    if mode == "promote" and profile.driver_id == "odoo" and checklist is not None:
+    if profile.driver_id == "odoo" and checklist is not None:
         from control_plane.contracts.release_review import AbsentProduction
 
         if isinstance(checklist.production, AbsentProduction):
-            mode = "promote_with_rollback_drill"
+            return "promote_with_rollback_drill"
     if mode == "promote_with_rollback_drill" and _product_drill_passed(store, profile):
         return "promote"
     return mode

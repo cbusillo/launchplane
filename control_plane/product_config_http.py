@@ -40,6 +40,7 @@ from control_plane.contracts.odoo_business_hours import (
 )
 from control_plane.contracts.public_hosts import normalize_public_hosts
 from control_plane.odoo_first_empty_inputs import FirstEmptyInputResult, FirstEmptyIntent
+from control_plane.odoo_instance_overrides import ODOO_OVERRIDE_SECRET_ENV_PREFIX
 
 ProductConfigMode = Literal["dry-run", "apply"]
 
@@ -758,6 +759,17 @@ def product_environment_config_apply_request(
     )
 
 
+def _supplied_production_config_parameter_secret(
+    requirement: ProductSecretConfigRequirement, lane: ProductLaneProfile
+) -> bool:
+    """The production lane's own Odoo config-parameter credential, which its stored reference needs declared prod_only."""
+    return (
+        requirement.integration == "runtime_environment"
+        and runtime_key_safety_environment_class(lane.instance) == "prod"
+        and requirement.binding_key.startswith(f"{ODOO_OVERRIDE_SECRET_ENV_PREFIX}CONFIG_PARAM__")
+    )
+
+
 def _product_config_secret_input(
     *,
     requirement: ProductSecretConfigRequirement,
@@ -788,6 +800,8 @@ def _product_config_secret_input(
             if runtime_key_safety_environment_class(lane.instance) == "preview"
             else "testing"
         )
+    if secret_class is None and _supplied_production_config_parameter_secret(requirement, lane):
+        secret_class = "prod_only"
     return ProductConfigSecretInput(
         scope="context_instance",
         context=lane.context,

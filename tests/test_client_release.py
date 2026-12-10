@@ -770,6 +770,17 @@ class ClientReleaseTests(ClientReleaseFixture):
             self.assertEqual(
                 release_start_for_acceptance(store=self.store, profile=profile_record), "promote"
             )
+            from control_plane.contracts.release_review import AbsentProduction
+
+            onto_empty = accepted.checklist.model_copy(
+                update={"production": AbsentProduction.model_construct()}
+            )
+            self.assertEqual(
+                release_start_for_acceptance(
+                    store=self.store, profile=profile_record, checklist=onto_empty
+                ),
+                "promote_with_rollback_drill",
+            )
         with patch(DRILL_CODE_CHANGED_AT, "2026-09-23T01:00:01Z"):
             self.assertEqual(
                 release_start_for_acceptance(store=self.store, profile=profile_record),

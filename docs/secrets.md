@@ -328,7 +328,11 @@ for existing references, including production.
 Production can also add a missing parameter while its product has no live
 release. The authority is the product profile's current record:
 `production_use: prelaunch`, set through the explicit write path. Its binding must be the exact production lane's
-declared, supplied `prod_only` credential. Testing allowances do not apply, and
+declared, supplied `prod_only` credential. A value typed into the production
+lane's own `ODOO_OVERRIDE_SECRET__CONFIG_PARAM__*` field is declared `prod_only`
+automatically, so saving the key there meets this when product setup declares
+that field for exactly this lane. Other production secrets keep their copy rules.
+Testing allowances do not apply, and
 the runtime key-safety policy is checked for production. Once the product is
 recorded as live, or while its use is unknown, production refuses with
 `testing_lane_required`.
