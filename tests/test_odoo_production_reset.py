@@ -509,15 +509,33 @@ class ResettableLaneTests(ResettableLaneFixture):
             unrecovered = SimpleNamespace(
                 state="stopped", steps=[*recovered.steps[:2], *recovered.steps[3:]]
             )
+            from control_plane.contracts.release_review import AbsentProduction
+
+            first_release = SimpleNamespace(
+                decision="accepted",
+                release_start="promote_with_rollback_drill",
+                checklist=SimpleNamespace(production=AbsentProduction.model_construct()),
+            )
+            later_release = SimpleNamespace(
+                decision="accepted",
+                release_start="promote_with_rollback_drill",
+                checklist=SimpleNamespace(production=SimpleNamespace(artifact_id="earlier")),
+            )
             failed = (SimpleNamespace(status="fail", operation_id="promote-op"),)
             other = (SimpleNamespace(status="fail", operation_id="other-op"),)
-            for name, run, promotions, refused in (
-                ("recovered", recovered, failed, False),
-                ("unrecovered", unrecovered, failed, True),
-                ("another failure", recovered, other, True),
+            for name, decision, run, promotions, refused in (
+                ("recovered", first_release, recovered, failed, False),
+                ("recovered later release", later_release, recovered, failed, True),
+                ("unrecovered", first_release, unrecovered, failed, True),
+                ("another failure", first_release, recovered, other, True),
             ):
                 with self.subTest(name):
                     with (
+                        patch.object(
+                            self.store,
+                            "list_release_review_decision_records",
+                            return_value=(decision,),
+                        ),
                         patch(
                             "control_plane.client_release.read_client_release_run",
                             return_value=run,

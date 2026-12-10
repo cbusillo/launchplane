@@ -335,10 +335,11 @@ def launchplane_release_unsettled(
 
     Finished releases do not block: while the product is prelaunch, its
     production_use record is the one authority that the lane holds nothing to keep.
-    A failed or stopped one may still need reconciliation, so it blocks, unless its
-    only failure was recovered by Launchplane's automatic recovery.
+    A failed or stopped one may still need reconciliation, so it blocks, unless it is
+    a first release whose only failure Launchplane's automatic recovery recovered.
     """
     from control_plane.client_release import read_client_release_run
+    from control_plane.contracts.release_review import AbsentProduction
 
     recovered: set[str] = set()
     for decision in store.list_release_review_decision_records(product=profile.product):
@@ -348,7 +349,7 @@ def launchplane_release_unsettled(
         if run is None or run.state == "passed":
             continue
         operation_id = recovered_failure(run)
-        if not operation_id:
+        if not operation_id or not isinstance(decision.checklist.production, AbsentProduction):
             return True
         recovered.add(operation_id)
     settled = {"pass", "cancelled"}
