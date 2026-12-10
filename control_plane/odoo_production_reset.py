@@ -14,6 +14,7 @@ import click
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from control_plane.contracts.canonical_json import nonvalidating_compact_sorted_json_sha256
+from control_plane.contracts.product_profile_record import LaunchplaneProductProfileRecord
 from control_plane.contracts.runtime_environment_record import RuntimeEnvironmentRecord
 from control_plane.contracts.retired_production_records import (
     ProductionLaneRecords,
@@ -24,8 +25,6 @@ from control_plane.runtime_platform_credentials import plain_setting_looks_like_
 from control_plane.dokploy import api, native_copy_stream, source
 from control_plane.generic_web_testing_exclusion import require_quiescent_testing_provider_work
 from control_plane.odoo_first_empty_inputs import (
-    FIRST_RELEASE_ABSENCE_SOURCE,
-    FIRST_RELEASE_STOPPED_KEY,
     OriginalLane,
     first_empty_storage_snapshot,
     first_empty_volume_names,
@@ -36,7 +35,6 @@ from control_plane.odoo_first_empty_inputs import (
     qualify_first_empty_storage,
     require_no_plaintext_runtime_credentials,
     require_unprotected_original_lane,
-    standalone_capture,
 )
 from control_plane.storage.postgres import DbOnlyMutationRequest, PostgresRecordStore
 
@@ -299,8 +297,8 @@ def require_resettable_lane(store: PostgresRecordStore, product: str, context: s
         or not lane.odoo_data_policy.allows_rebuild_source("empty")
     ):
         raise ValueError("Only a never-live production lane recorded as resettable can be reset.")
-    if launchplane_released_production(store, product, context):
-        raise ValueError("A Launchplane release owns this production lane.")
+    if launchplane_release_in_progress(store, original.profile, context):
+        raise ValueError("A release, promotion or capture on this lane has not finished.")
     require_no_held_production_target_work(
         store, context=context, target_id=original.target_id.target_id
     )
@@ -311,51 +309,39 @@ def require_resettable_lane(store: PostgresRecordStore, product: str, context: s
     return original
 
 
-def launchplane_released_production(store: PostgresRecordStore, product: str, context: str) -> bool:
-    try:
-        inventory = store.read_environment_inventory(context_name=context, instance_name="prod")
-        stopped_marker = bool(inventory.post_deploy_update.evidence.get(FIRST_RELEASE_STOPPED_KEY))
-    except FileNotFoundError:
-        stopped_marker = False
-    promoted_backups = {
-        backup
-        for promotion in store.list_promotion_records(context_name=context, to_instance_name="prod")
-        for backup in (
-            promotion.backup_record_id,
-            promotion.backup_gate.evidence.get("backup_record_id"),
-            promotion.backup_gate.evidence.get("infrastructure_backup_record_id"),
-        )
-        if backup
-    }
-    return (
-        stopped_marker
-        or bool(
-            store.list_odoo_prod_promotion_operation_records(
-                product=product, context_name=context, instance_name="prod"
-            )
-        )
-        or any(
-            not standalone_capture(capture) or capture.backup_record_id in promoted_backups
-            for capture in store.list_verireel_prod_backup_gate_operation_records(
-                product=product, context_name=context, instance_name="prod"
-            )
-        )
-        or any(
-            decision.decision == "accepted"
-            for decision in store.list_release_review_decision_records(product=product)
-        )
-        or any(
-            key.startswith("first_empty_")
-            for deployment in store.list_deployment_records(
-                context_name=context, instance_name="prod"
-            )
-            for key in deployment.runtime_source
-        )
-        or any(
-            gate.source == FIRST_RELEASE_ABSENCE_SOURCE
-            for gate in store.list_backup_gate_records(context_name=context, instance_name="prod")
-        )
+def launchplane_release_in_progress(
+    store: PostgresRecordStore, profile: LaunchplaneProductProfileRecord, context: str
+) -> bool:
+    """A release, promotion or capture on the lane that has not finished.
+
+    Finished releases do not block: while the product is prelaunch, its
+    production_use record is the one authority that the lane holds nothing to keep.
+    """
+    from control_plane.client_release import read_client_release_run
+    from control_plane.contracts.odoo_prod_promotion_operation import (
+        ODOO_PROD_PROMOTION_TERMINAL_OPERATION_STATUSES,
     )
+    from control_plane.contracts.verireel_prod_backup_gate_operation import (
+        VERIREEL_PROD_BACKUP_GATE_TERMINAL_OPERATION_STATUSES,
+    )
+
+    if any(
+        operation.status not in ODOO_PROD_PROMOTION_TERMINAL_OPERATION_STATUSES
+        for operation in store.list_odoo_prod_promotion_operation_records(
+            product=profile.product, context_name=context, instance_name="prod"
+        )
+    ) or any(
+        capture.status not in VERIREEL_PROD_BACKUP_GATE_TERMINAL_OPERATION_STATUSES
+        for capture in store.list_verireel_prod_backup_gate_operation_records(
+            product=profile.product, context_name=context, instance_name="prod"
+        )
+    ):
+        return True
+    latest = store.list_release_review_decision_records(product=profile.product, limit=1)
+    if not latest or not latest[0].release_start:
+        return False
+    run = read_client_release_run(store=store, profile=profile, decision=latest[0])
+    return run is not None and run.state in {"waiting", "running"}
 
 
 def _content_sha256(value: object) -> str:

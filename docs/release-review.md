@@ -99,14 +99,15 @@ Director agent runs a dry run, then within five minutes applies its
 `reviewed_observed_at`, with an `Idempotency-Key`. The reset refuses a lane
 that is Live or not recorded `prelaunch`, whose data authority is not
 `resettable` with `empty` rebuilds allowed, that is protected (staff hold,
-recorded use, only-copy data, shared resources or ownership), whose product
-has any accepted release or Launchplane release operation, or that an
-unfinished production operation still owns. Finished operation history stays. A passed
-production backup capture that no release decision started and no promotion used,
-such as the capture taken to prove the backup path before a first release, is a
-copy of the guest: the reset does not count it as a release. The reset retires its
-backup record with the others, and the first release then does not count the
-capture as custody of the lane. It refuses storage
+recorded use, only-copy data, shared resources or ownership), or that an
+unfinished release, promotion, capture or production operation still owns.
+The product's `production_use` record is the one authority: while it is
+`prelaunch`, the lane can be reset even after an accepted release, and once a
+release records it `live` the reset refuses. Finished operation history stays.
+The reset retires the lane's backup records with the others, and the first
+release then does not count a passed capture that no release decision started
+(such as one taken to prove the backup path before a first release) as custody
+of the lane. It refuses storage
 that another project uses, labels or binds into, containers that write outside
 the lane's own volumes and project directory, a Swarm stack, Dokploy mounts, a
 running provider deployment, and a lane the first release would refuse for its

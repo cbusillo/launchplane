@@ -410,14 +410,6 @@ class ResettableLaneTests(ResettableLaneFixture):
                     require_resettable_lane(self.store, self.profile.product, self.context)
         self.store.write_product_profile_record(self.profile)
 
-        self.store.write_backup_gate_record(
-            self.backup_gate.model_copy(
-                update={"record_id": "released-gate", "source": FIRST_RELEASE_ABSENCE_SOURCE}
-            )
-        )
-        with self.assertRaises(ValueError):
-            require_resettable_lane(self.store, self.profile.product, self.context)
-
     def test_finished_production_operations_do_not_block_but_unfinished_ones_do(self) -> None:
         def operations(**query: Any) -> tuple[str, ...]:
             return () if query.get("statuses") else ("finished-starter-setup",)
@@ -434,58 +426,72 @@ class ResettableLaneTests(ResettableLaneFixture):
             with self.assertRaises(ValueError):
                 require_resettable_lane(self.store, self.profile.product, self.context)
 
-    def test_a_passed_capture_no_release_started_does_not_own_the_lane(self) -> None:
-        def captures(status: str, decision: str = "") -> tuple[SimpleNamespace, ...]:
-            authorization = SimpleNamespace(release_decision_record_id=decision)
-            return (
-                SimpleNamespace(
-                    status=status, authorization=authorization, backup_record_id="capture-backup"
-                ),
+    def test_a_prelaunch_lane_resets_after_an_accepted_release_and_a_live_lane_does_not(
+        self,
+    ) -> None:
+        finished = {
+            "list_release_review_decision_records": (
+                SimpleNamespace(decision="accepted", release_start="promote_with_rollback_drill"),
+            ),
+            "list_odoo_prod_promotion_operation_records": (SimpleNamespace(status="pass"),),
+            "list_verireel_prod_backup_gate_operation_records": (
+                SimpleNamespace(status="pass"),
+                SimpleNamespace(status="fail"),
+            ),
+        }
+        self.store.write_backup_gate_record(
+            self.backup_gate.model_copy(
+                update={"record_id": "released-gate", "source": FIRST_RELEASE_ABSENCE_SOURCE}
             )
-
-        with patch.object(
-            self.store,
-            "list_verireel_prod_backup_gate_operation_records",
-            return_value=captures("pass"),
+        )
+        stopped = SimpleNamespace(state="passed")
+        with (
+            patch.object(
+                self.store,
+                "list_release_review_decision_records",
+                return_value=finished["list_release_review_decision_records"],
+            ),
+            patch.object(
+                self.store,
+                "list_odoo_prod_promotion_operation_records",
+                return_value=finished["list_odoo_prod_promotion_operation_records"],
+            ),
+            patch.object(
+                self.store,
+                "list_verireel_prod_backup_gate_operation_records",
+                return_value=finished["list_verireel_prod_backup_gate_operation_records"],
+            ),
+            patch("control_plane.client_release.read_client_release_run", return_value=stopped),
         ):
             require_resettable_lane(self.store, self.profile.product, self.context)
-            promotion = SimpleNamespace(
-                backup_record_id="", backup_gate=SimpleNamespace(evidence={})
+            self.store.write_product_profile_record(
+                self.profile.model_copy(update={"production_use": "live"})
             )
-            for used_as in ("backup_record_id", "infrastructure_backup_record_id"):
-                with self.subTest(f"a promotion used it as {used_as}"):
-                    promotion.backup_gate.evidence = {used_as: "capture-backup"}
+            with self.assertRaises(ValueError):
+                require_resettable_lane(self.store, self.profile.product, self.context)
+            self.store.write_product_profile_record(self.profile)
+            unfinished = {
+                "promotion": (
+                    "list_odoo_prod_promotion_operation_records",
+                    "reconciliation_required",
+                ),
+                "capture": ("list_verireel_prod_backup_gate_operation_records", "running"),
+            }
+            for name, (listing, status) in unfinished.items():
+                with self.subTest(name):
                     with patch.object(
-                        self.store, "list_promotion_records", return_value=(promotion,)
+                        self.store, listing, return_value=(SimpleNamespace(status=status),)
                     ):
                         with self.assertRaises(ValueError):
                             require_resettable_lane(self.store, self.profile.product, self.context)
-        owners = {
-            "unfinished": captures("running"),
-            "failed": captures("fail"),
-            "a release's capture": captures("pass", "accepted-release"),
-            "no authorization": (
-                SimpleNamespace(status="pass", authorization=None, backup_record_id="b"),
-            ),
-        }
-        for name, operations in owners.items():
-            with self.subTest(name):
-                with patch.object(
-                    self.store,
-                    "list_verireel_prod_backup_gate_operation_records",
-                    return_value=operations,
-                ):
-                    with self.assertRaises(ValueError):
-                        require_resettable_lane(self.store, self.profile.product, self.context)
-
-    def test_a_product_with_an_accepted_release_is_not_reset(self) -> None:
-        with patch.object(
-            self.store,
-            "list_release_review_decision_records",
-            return_value=(SimpleNamespace(decision="accepted"),),
-        ):
-            with self.assertRaises(ValueError):
-                require_resettable_lane(self.store, self.profile.product, self.context)
+            for state in ("waiting", "running"):
+                with self.subTest(release=state):
+                    with patch(
+                        "control_plane.client_release.read_client_release_run",
+                        return_value=SimpleNamespace(state=state),
+                    ):
+                        with self.assertRaises(ValueError):
+                            require_resettable_lane(self.store, self.profile.product, self.context)
 
     def test_retiring_records_clears_production_history_and_keeps_them_in_the_receipt(
         self,
