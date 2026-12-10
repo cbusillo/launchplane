@@ -434,6 +434,32 @@ class ResettableLaneTests(ResettableLaneFixture):
             with self.assertRaises(ValueError):
                 require_resettable_lane(self.store, self.profile.product, self.context)
 
+    def test_a_finished_capture_no_release_started_does_not_own_the_lane(self) -> None:
+        def captures(status: str, decision: str = "") -> tuple[SimpleNamespace, ...]:
+            authorization = SimpleNamespace(release_decision_record_id=decision)
+            return (SimpleNamespace(status=status, authorization=authorization),)
+
+        with patch.object(
+            self.store,
+            "list_verireel_prod_backup_gate_operation_records",
+            return_value=captures("pass"),
+        ):
+            require_resettable_lane(self.store, self.profile.product, self.context)
+        owners = {
+            "unfinished": captures("running"),
+            "a release's capture": captures("pass", "accepted-release"),
+            "no authorization": (SimpleNamespace(status="pass", authorization=None),),
+        }
+        for name, operations in owners.items():
+            with self.subTest(name):
+                with patch.object(
+                    self.store,
+                    "list_verireel_prod_backup_gate_operation_records",
+                    return_value=operations,
+                ):
+                    with self.assertRaises(ValueError):
+                        require_resettable_lane(self.store, self.profile.product, self.context)
+
     def test_a_product_with_an_accepted_release_is_not_reset(self) -> None:
         with patch.object(
             self.store,
@@ -574,6 +600,33 @@ class ProductionResetFlowTests(ResettableLaneFixture):
         )
         again = plan_reset(self.store, Path("/fictional"), self.request())
         self.assertTrue(again.empty_proved)
+
+    def test_a_capture_taken_before_the_first_release_still_lets_the_lane_reset_and_qualify(
+        self,
+    ) -> None:
+        capture = SimpleNamespace(
+            operation_id="director-capture",
+            backup_record_id="director-capture-backup",
+            status="pass",
+            authorization=SimpleNamespace(release_decision_record_id=""),
+        )
+        self.store.write_backup_gate_record(
+            self.backup_gate.model_copy(
+                update={"record_id": "director-capture-backup", "source": "production-backup"}
+            )
+        )
+        self.enterContext(
+            patch.object(
+                self.store,
+                "list_verireel_prod_backup_gate_operation_records",
+                return_value=(capture,),
+            )
+        )
+
+        status, _ = self.apply(plan_reset(self.store, Path("/fictional"), self.request()))
+
+        self.assertEqual(status, "written")
+        self.assertTrue(plan_reset(self.store, Path("/fictional"), self.request()).empty_proved)
 
     def test_a_lane_changed_after_review_is_not_touched(self) -> None:
         plan = plan_reset(self.store, Path("/fictional"), self.request())

@@ -36,6 +36,7 @@ from control_plane.odoo_first_empty_inputs import (
     qualify_first_empty_storage,
     require_no_plaintext_runtime_credentials,
     require_unprotected_original_lane,
+    standalone_capture,
 )
 from control_plane.storage.postgres import DbOnlyMutationRequest, PostgresRecordStore
 
@@ -323,8 +324,9 @@ def launchplane_released_production(store: PostgresRecordStore, product: str, co
                 product=product, context_name=context, instance_name="prod"
             )
         )
-        or bool(
-            store.list_verireel_prod_backup_gate_operation_records(
+        or any(
+            not standalone_capture(capture)
+            for capture in store.list_verireel_prod_backup_gate_operation_records(
                 product=product, context_name=context, instance_name="prod"
             )
         )
