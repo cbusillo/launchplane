@@ -68,16 +68,17 @@ class LegacyReleaseRequest:
     reminded: bool
 
 
+def prelaunch_odoo_first_release(profile: LaunchplaneProductProfileRecord) -> bool:
+    """A prelaunch Odoo product's Client accepts its releases through an ordinary request."""
+    return profile.production_use == "prelaunch" and profile.driver_id == "odoo"
+
+
 def _client_release_requests_enabled(
     profile: LaunchplaneProductProfileRecord, *, include_director_standing: bool = False
 ) -> bool:
     return (
         profile.is_active
-        and (
-            profile.production_use != "prelaunch"
-            or include_director_standing
-            and profile.driver_id == "odoo"
-        )
+        and (profile.production_use != "prelaunch" or prelaunch_odoo_first_release(profile))
         and profile.owner.is_set
         and (include_director_standing or profile.release_on_acceptance != "director_standing")
     )
@@ -374,7 +375,7 @@ def _ready(
 ) -> bool:
     checklist = review.checklist
     return bool(
-        (review.required or standing)
+        (review.required or standing or prelaunch_odoo_first_release(profile))
         and not review.approved
         and review.latest_decision is None
         and review.unavailable_reason is None
@@ -767,7 +768,10 @@ def publish_release_invitation(
         if current != profile:
             return False
         review = current_release_review(
-            control_plane_root=control_plane_root, record_store=store, profile=profile
+            control_plane_root=control_plane_root,
+            record_store=store,
+            profile=profile,
+            include_prelaunch=prelaunch_odoo_first_release(profile),
         )
         if not _ready(review, profile):
             return False

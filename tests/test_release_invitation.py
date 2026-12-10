@@ -309,9 +309,22 @@ class ReleaseInvitationTests(unittest.TestCase):
         self.assertEqual(self.store.read_product_profile_record(self.profile.product), before)
         self.assertEqual(self.posts, [])
 
+    def test_prelaunch_odoo_product_records_a_client_release_request(self) -> None:
+        prelaunch = self.profile.model_copy(update={"production_use": "prelaunch"})
+        self.store.write_product_profile_record(prelaunch)
+        saved = record_release_request(
+            store=cast(ReleaseReviewStore, cast(object, self.store)),
+            profile=prelaunch,
+            review=self.review,
+            source="director_request",
+            reason="Release the first version.",
+            decision_reference="",
+            actor="director",
+        )
+        self.assertIsNotNone(saved.release_request)
+
     def test_request_decision_requires_a_client_release_product_without_a_hotfix(self) -> None:
         for update in (
-            {"production_use": "prelaunch"},
             {"release_on_acceptance": "director_standing"},
             {},
         ):
@@ -2096,9 +2109,19 @@ class ReleaseInvitationTests(unittest.TestCase):
             self.publish()
         self.assertEqual(self.issues, [])
 
-    def test_no_client_prelaunch_retired_and_standing_acceptance_do_not_message(self) -> None:
+    def test_prelaunch_odoo_client_is_asked_to_accept_its_release(self) -> None:
+        self.profile = profile().model_copy(update={"production_use": "prelaunch"})
+        self.store.write_product_profile_record(self.profile)
+        with patch(
+            "control_plane.release_invitation.current_release_review",
+            return_value=self.review,
+        ) as review:
+            self.publish()
+        self.assertTrue(any(call.kwargs.get("include_prelaunch") for call in review.call_args_list))
+        self.assertEqual(len(self.posts), 1)
+
+    def test_no_client_retired_and_standing_acceptance_do_not_message(self) -> None:
         for update in (
-            {"production_use": "prelaunch"},
             {"lifecycle_state": "retired"},
             {"release_on_acceptance": "director_standing"},
             {"owner": self.profile.owner.model_copy(update={"github_id": "", "github_login": ""})},

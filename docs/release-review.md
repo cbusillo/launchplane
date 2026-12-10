@@ -17,7 +17,9 @@ service performs no provider read while rendering the checklist.
 Absence here means no production release is recorded; physical absence is
 proved inside the accepted operation before initialization.
 
-Read `GET /v1/release-review?product=P`, then prepare the whole-version test notes
+A prelaunch Odoo product's Client is asked through the same release request and
+invitation as a live product's, so its first release can be accepted while it
+stays prelaunch. Read `GET /v1/release-review?product=P`, then prepare the whole-version test notes
 on the existing `POST /v1/release-review/requests` route with
 `initial_version_test_notes` and the returned `checklist_digest`. This records
 the notes against the exact initial input hash and returns a new checklist
