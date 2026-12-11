@@ -551,8 +551,6 @@ class ClientReleaseTests(ClientReleaseFixture):
         self._assert_settings_release_drill(same_artifact=True)
 
     def test_prelaunch_release_onto_empty_waits_for_web_database_setup(self) -> None:
-        # Catches: CM prelaunch, Dec 10: the data workflow stopped web while its first
-        # start was still installing base, so the empty database was never initialized.
         from control_plane.contracts.release_review import AbsentProduction
 
         self.store.write_product_profile_record(

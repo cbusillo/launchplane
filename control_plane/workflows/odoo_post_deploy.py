@@ -380,7 +380,7 @@ def execute_odoo_post_deploy(
     selected_indexing = None
     deferred_indexing = None
     first_release_setup = False
-    await_web_setup = False
+    await_first_start_database_setup = False
     try:
         if request.instance == "prod" and release_operation:
             from control_plane.odoo_website_indexing import (
@@ -423,9 +423,7 @@ def execute_odoo_post_deploy(
                     initial_release_decision=initial_decision,
                 )
                 first_release_setup = initial_decision is not None
-                # Web's first start initializes an empty database; stopping it earlier
-                # rolls the installation back, whatever the product's classification.
-                await_web_setup = first_release_setup or (
+                await_first_start_database_setup = first_release_setup or (
                     not rollback
                     and release_decision is not None
                     and isinstance(release_decision.checklist.production, AbsentProduction)
@@ -647,7 +645,7 @@ def execute_odoo_post_deploy(
                 prepare_native_source=native_preparer,
                 database_url=getattr(record_store, "database_url", None),
                 deferred_website_indexing=deferred_indexing,
-                await_web_setup=await_web_setup,
+                await_web_setup=await_first_start_database_setup,
             )
             or {}
         )
