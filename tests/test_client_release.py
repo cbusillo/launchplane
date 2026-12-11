@@ -550,6 +550,73 @@ class ClientReleaseTests(ClientReleaseFixture):
     def test_settings_only_release_completes_drill_and_reapplies_accepted_settings(self) -> None:
         self._assert_settings_release_drill(same_artifact=True)
 
+    def test_prelaunch_release_onto_empty_waits_for_web_database_setup(self) -> None:
+        # Catches: CM prelaunch, Dec 10: the data workflow stopped web while its first
+        # start was still installing base, so the empty database was never initialized.
+        from control_plane.contracts.release_review import AbsentProduction
+
+        self.store.write_product_profile_record(
+            website_profile().model_copy(update={"production_use": "prelaunch"})
+        )
+        self.switch("promote_with_rollback_drill")
+        accepted = self.accept()
+        onto_empty = accepted.model_copy(
+            update={
+                "checklist": accepted.checklist.model_copy(
+                    update={"production": AbsentProduction.model_construct()}
+                )
+            }
+        )
+        waits: list[bool] = []
+
+        def post_deploy(**kwargs: Any) -> dict[str, str]:
+            waits.append(kwargs["await_web_setup"])
+            return _module_update_evidence(website_indexing_production_use="prelaunch")
+
+        with (
+            patch(
+                "control_plane.odoo_website_indexing.WebsiteIndexingExecution.observe",
+                return_value={
+                    "indexing": {"production_use": "prelaunch"},
+                    "native": {
+                        "website_id": 1,
+                        "public_origin": "https://site.example",
+                        "production_use": "prelaunch",
+                    },
+                },
+            ),
+            patch(
+                "control_plane.workflows.odoo_post_deploy._resolve_compose_target_definition",
+                return_value=DokployTargetDefinition(
+                    context=CONTEXT, instance="prod", public_hosts=("site.example",)
+                ),
+            ),
+            patch(
+                "control_plane.workflows.odoo_post_deploy.dokploy_source.read_dokploy_config",
+                return_value=("https://provider.example", "test-token"),
+            ),
+            patch(
+                "control_plane.workflows.odoo_post_deploy.dokploy_post_deploy.run_compose_post_deploy_update",
+                side_effect=post_deploy,
+            ),
+        ):
+            for decision_record, rollback in (
+                (onto_empty, False),
+                (accepted, False),
+                (onto_empty, True),
+            ):
+                result = execute_odoo_post_deploy(
+                    control_plane_root=self.root,
+                    record_store=self.store,
+                    request=OdooPostDeployRequest(context=CONTEXT, instance="prod"),
+                    artifact_id=accepted.checklist.candidate.artifact_id,
+                    release_operation=True,
+                    rollback=rollback,
+                    release_decision=decision_record,
+                )
+                self.assertEqual(result.post_deploy_status, "pass")
+        self.assertEqual(waits, [True, False, False])
+
     def _assert_settings_release_drill(self, *, same_artifact: bool) -> None:
         settings = intent()
         if same_artifact:
