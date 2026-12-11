@@ -424,7 +424,7 @@ def execute_odoo_post_deploy(
                 )
                 first_release_setup = initial_decision is not None
                 # Web's first start initializes an empty database; stopping it earlier
-                # rolls the install back, whatever the product's classification.
+                # rolls the installation back, whatever the product's classification.
                 await_web_setup = first_release_setup or (
                     not rollback
                     and release_decision is not None
