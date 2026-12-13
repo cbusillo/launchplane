@@ -1,8 +1,11 @@
 """Non-secret import settings whose values are owned by the lane runtime records."""
 
-ODOO_IMPORT_PARAMETER_KEYS = frozenset(
-    {"cm_data.db.user", "repairshopr.sync_db.user", "repairshopr.sync_db.host"}
-)
+ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS = frozenset({"cm_data.db.host"})
+ODOO_IMPORT_PARAMETER_KEYS = ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS | {
+    "cm_data.db.user",
+    "repairshopr.sync_db.user",
+    "repairshopr.sync_db.host",
+}
 
 
 def import_parameter_runtime_key(key: str) -> str:

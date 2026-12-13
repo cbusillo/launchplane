@@ -62,6 +62,8 @@ from tests.test_odoo_post_deploy import _module_update_evidence
 
 KEYS = ("cm_data.db.user", "repairshopr.sync_db.host", "repairshopr.sync_db.user")
 PATH = "/v1/products/odoo-tenant-cm/environments/testing/odoo-import-overrides/reconcile"
+PRODUCTION_PATH = PATH.replace("/testing/", "/prod/")
+REPORTING_HOST_KEY = "cm_data.db.host"
 
 
 def override_record(instance: str = "testing") -> OdooInstanceOverrideRecord:
@@ -406,6 +408,106 @@ class ImportOverrideHttpTests(unittest.IsolatedAsyncioTestCase):
                 context_name="cm", instance_name="testing"
             ),
             override_record(),
+        )
+
+    def add_duplicated_reporting_host(self) -> OdooInstanceOverrideRecord:
+        record = override_record("prod")
+        record = record.model_copy(
+            update={
+                "config_parameters": record.config_parameters
+                + (
+                    OdooConfigParameterOverride(
+                        key=REPORTING_HOST_KEY,
+                        value=OdooOverrideValue(source="literal", value="stale-fixture-host"),
+                    ),
+                )
+            }
+        )
+        runtime = runtime_record("prod")
+        self.store.write_odoo_instance_override_record(record)
+        self.store.write_runtime_environment_record(
+            runtime.model_copy(
+                update={
+                    "env": runtime.env
+                    | {import_parameter_runtime_key(REPORTING_HOST_KEY): "current-fixture-host"}
+                }
+            )
+        )
+        return record
+
+    def record_production_use(self, use: str) -> None:
+        self.store.write_product_profile_record(
+            self.profile.model_copy(
+                update={"production_use": use, "production_use_authority": "explicit"}
+            )
+        )
+
+    async def test_prelaunch_production_keeps_one_reporting_host(self) -> None:
+        before = self.add_duplicated_reporting_host()
+        self.record_production_use("prelaunch")
+        review = await self.submit(path=PRODUCTION_PATH)
+        self.assertEqual(review.status_code, 200, review.text)
+        plan = review.json()["result"]
+        self.assertEqual([entry["key"] for entry in plan["entries"]], [REPORTING_HOST_KEY])
+        applied = await self.submit(
+            {
+                "mode": "apply",
+                "keys": [REPORTING_HOST_KEY],
+                "review_digest": plan["review_digest"],
+                "confirmation": "APPLY odoo-tenant-cm/prod",
+            },
+            path=PRODUCTION_PATH,
+        )
+        self.assertEqual(applied.status_code, 200, applied.text)
+        after = self.store.read_odoo_instance_override_record(
+            context_name="cm", instance_name="prod"
+        )
+        self.assertEqual(after.config_parameters[:-1], before.config_parameters[:-1])
+        environment = build_post_deploy_environment(after, record_store=self.store)
+        payload = json.loads(
+            base64.b64decode(environment.inline_environment["ODOO_INSTANCE_OVERRIDES_PAYLOAD_B64"])
+        )
+        delivered = {entry["key"]: entry["value"] for entry in payload["config_parameters"]}
+        self.assertEqual(
+            delivered[REPORTING_HOST_KEY], {"source": "literal", "value": "current-fixture-host"}
+        )
+
+    async def test_production_refuses_other_keys_and_any_product_not_recorded_prelaunch(
+        self,
+    ) -> None:
+        before = self.add_duplicated_reporting_host()
+        for use, keys in (
+            ("prelaunch", KEYS),
+            ("live", (REPORTING_HOST_KEY,)),
+            ("unknown", (REPORTING_HOST_KEY,)),
+        ):
+            with self.subTest(use=use, keys=keys):
+                self.record_production_use(use)
+                refused = await self.submit({"keys": keys}, path=PRODUCTION_PATH)
+                self.assertEqual(refused.status_code, 400, refused.text)
+        self.assertEqual(
+            self.store.read_odoo_instance_override_record(context_name="cm", instance_name="prod"),
+            before,
+        )
+
+    async def test_production_apply_refuses_after_the_product_goes_live(self) -> None:
+        before = self.add_duplicated_reporting_host()
+        self.record_production_use("prelaunch")
+        review = (await self.submit(path=PRODUCTION_PATH)).json()["result"]
+        self.record_production_use("live")
+        refused = await self.submit(
+            {
+                "mode": "apply",
+                "keys": [REPORTING_HOST_KEY],
+                "review_digest": review["review_digest"],
+                "confirmation": "APPLY odoo-tenant-cm/prod",
+            },
+            path=PRODUCTION_PATH,
+        )
+        self.assertEqual(refused.status_code, 400, refused.text)
+        self.assertEqual(
+            self.store.read_odoo_instance_override_record(context_name="cm", instance_name="prod"),
+            before,
         )
 
     async def test_browser_apply_requires_origin_and_csrf_before_mutation(self) -> None:

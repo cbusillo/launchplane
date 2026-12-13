@@ -3449,8 +3449,9 @@ alone is not proof that an existing testing copy has been repaired.
   Service-written `web.base.url` records are always marked for `deploy` and
   `promotion` application so Odoo post-deploy and stable-bootstrap drivers can
   apply the canonical URL before verification.
-- To reconcile duplicated non-secret Odoo import overrides on a testing lane,
-  use GET and POST on
+- To reconcile duplicated non-secret Odoo import overrides on a testing lane, or
+  `cm_data.db.host` alone on a production lane whose product is recorded as
+  `prelaunch`, use GET and POST on
   `/v1/products/{product}/environments/{environment}/odoo-import-overrides/reconcile`.
   GET reviews all supported entries present in the lane record. POST with
   `{"mode":"dry-run","keys":["cm_data.db.user","repairshopr.sync_db.user","repairshopr.sync_db.host"]}`
@@ -3476,7 +3477,8 @@ alone is not proof that an existing testing copy has been repaired.
   These flags describe this request's record changes, not current Odoo or
   provider state. Runtime sync and post-deploy verification remain separate;
   a no-op response does not prove delivery or clear an outstanding sync.
-  Production is outside this capability. Client-system
+  A production lane is refused once its product is recorded as live, and before
+  then for every other key. Client-system
   approval and activation follow [DIRECTION.md](../DIRECTION.md) and the
   [overall stop boundaries](https://github.com/cbusillo/direction/blob/main/DIRECTION.md).
   Deployed review/apply must wait until both the API and workers support

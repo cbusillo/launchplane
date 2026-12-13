@@ -1,4 +1,4 @@
-"""Testing-only import reconciliation, with inert review and a separate record apply."""
+"""Import reconciliation for testing and prelaunch production, with inert review and a separate record apply."""
 
 from typing import Annotated, Literal, cast
 from collections.abc import Callable
@@ -7,7 +7,11 @@ import click
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from control_plane.contracts.odoo_import_parameters import ODOO_IMPORT_PARAMETER_KEYS
+from control_plane.contracts.odoo_import_parameters import (
+    ODOO_IMPORT_PARAMETER_KEYS,
+    ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS,
+)
+from control_plane.contracts.product_profile_record import LaunchplaneProductProfileRecord
 from control_plane.http_routes.support import ApiRouteRegistrar, ReadRouteDependencies
 from control_plane.odoo_import_overrides import (
     ImportOverridePlan,
@@ -51,6 +55,17 @@ class ImportOverrideReconcileResponse(BaseModel):
     result: ImportOverridePlan
 
 
+def _reconcilable_keys(
+    profile: LaunchplaneProductProfileRecord, *, instance: str
+) -> frozenset[str]:
+    lane_class = runtime_key_safety_environment_class(instance)
+    if lane_class == "testing":
+        return ODOO_IMPORT_PARAMETER_KEYS
+    if lane_class == "prod" and profile.prelaunch_bootstrap_authorized:
+        return ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS
+    raise ValueError("Import reconciliation supports testing and prelaunch production lanes only")
+
+
 def register_import_override_reconcile_routes(
     app: ApiRouteRegistrar,
     *,
@@ -82,14 +97,13 @@ def register_import_override_reconcile_routes(
                 record_store=record_store, product=product, instance=environment
             )
             lane = next(lane for lane in profile.lanes if lane.instance == environment)
-            if runtime_key_safety_environment_class(lane.instance) != "testing":
-                raise ValueError("Import reconciliation supports testing lanes only")
+            reconcilable_keys = _reconcilable_keys(profile, instance=lane.instance)
         except (ValueError, click.ClickException, StopIteration) as error:
             raise dependencies.http_error(
                 status_code=400,
                 trace_id=trace_id,
                 code="invalid_request",
-                message="An unambiguous Odoo testing lane is required.",
+                message="An unambiguous Odoo testing or prelaunch production lane is required.",
             ) from error
         action = (
             "product_environment.read"
@@ -124,10 +138,12 @@ def register_import_override_reconcile_routes(
                     sorted(
                         override.key
                         for override in record.config_parameters
-                        if override.key in ODOO_IMPORT_PARAMETER_KEYS
+                        if override.key in reconcilable_keys
                     )
                 )
             )
+            if not reconcilable_keys.issuperset(keys):
+                raise ValueError("This lane cannot reconcile the requested keys")
             plan, bundle = plan_import_override_reconciliation(
                 record_store=cast(ImportRuntimeStore, record_store),
                 profile=profile,
@@ -136,7 +152,7 @@ def register_import_override_reconcile_routes(
             )
             if request is not None and request.mode == "apply":
                 if request.confirmation != f"APPLY {profile.product}/{lane.instance}":
-                    raise ValueError("Exact testing-lane apply confirmation is required")
+                    raise ValueError("Exact lane apply confirmation is required")
                 if request.review_digest != plan.review_digest:
                     raise OdooInstanceOverrideConflictError("Review no longer matches authority")
                 if bundle.requires_write():
