@@ -410,8 +410,8 @@ class ImportOverrideHttpTests(unittest.IsolatedAsyncioTestCase):
             override_record(),
         )
 
-    def add_duplicated_reporting_host(self) -> OdooInstanceOverrideRecord:
-        record = override_record("prod")
+    def add_duplicated_reporting_host(self, instance: str = "prod") -> OdooInstanceOverrideRecord:
+        record = override_record(instance)
         record = record.model_copy(
             update={
                 "config_parameters": record.config_parameters
@@ -423,7 +423,7 @@ class ImportOverrideHttpTests(unittest.IsolatedAsyncioTestCase):
                 )
             }
         )
-        runtime = runtime_record("prod")
+        runtime = runtime_record(instance)
         self.store.write_odoo_instance_override_record(record)
         self.store.write_runtime_environment_record(
             runtime.model_copy(
@@ -471,6 +471,13 @@ class ImportOverrideHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             delivered[REPORTING_HOST_KEY], {"source": "literal", "value": "current-fixture-host"}
         )
+
+    async def test_testing_review_leaves_out_the_production_reporting_host(self) -> None:
+        self.add_duplicated_reporting_host("testing")
+        review = await self.submit()
+        self.assertEqual({entry["key"] for entry in review.json()["result"]["entries"]}, set(KEYS))
+        refused = await self.submit({"keys": [REPORTING_HOST_KEY]})
+        self.assertEqual(refused.status_code, 400, refused.text)
 
     async def test_production_refuses_other_keys_and_any_product_not_recorded_prelaunch(
         self,

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from control_plane.contracts.odoo_import_parameters import (
     ODOO_IMPORT_PARAMETER_KEYS,
     ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS,
+    ODOO_TESTING_IMPORT_PARAMETER_KEYS,
 )
 from control_plane.contracts.product_profile_record import LaunchplaneProductProfileRecord
 from control_plane.http_routes.support import ApiRouteRegistrar, ReadRouteDependencies
@@ -60,7 +61,7 @@ def _reconcilable_keys(
 ) -> frozenset[str]:
     lane_class = runtime_key_safety_environment_class(instance)
     if lane_class == "testing":
-        return ODOO_IMPORT_PARAMETER_KEYS
+        return ODOO_TESTING_IMPORT_PARAMETER_KEYS
     if lane_class == "prod" and profile.prelaunch_bootstrap_authorized:
         return ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS
     raise ValueError("Import reconciliation supports testing and prelaunch production lanes only")
