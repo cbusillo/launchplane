@@ -1,7 +1,11 @@
 """Non-secret import settings whose values are owned by the lane runtime records."""
 
-ODOO_IMPORT_PARAMETER_KEYS = frozenset(
+ODOO_TESTING_IMPORT_PARAMETER_KEYS = frozenset(
     {"cm_data.db.user", "repairshopr.sync_db.user", "repairshopr.sync_db.host"}
+)
+ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS = frozenset({"cm_data.db.host"})
+ODOO_IMPORT_PARAMETER_KEYS = (
+    ODOO_TESTING_IMPORT_PARAMETER_KEYS | ODOO_PRELAUNCH_PRODUCTION_PARAMETER_KEYS
 )
 
 
