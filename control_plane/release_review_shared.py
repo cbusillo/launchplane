@@ -17,10 +17,28 @@ from control_plane.release_review_github import (
     pull_requests_missing_owner_test_notes,
     read_release_changes,
 )
+from control_plane.merge_admission import require_merge_admission_record_store
 from control_plane.repository_evidence import RepositoryEvidenceError, read_github_changed_files
 
 if TYPE_CHECKING:
     from control_plane.release_review import ReleaseReviewStore
+
+
+def _train_landed_this_head(store: object, repository: str, item: ReleaseReviewItem) -> bool:
+    try:
+        records = require_merge_admission_record_store(store)
+    except TypeError:
+        return False
+    return any(
+        outcome.status == "landed"
+        for admission in records.list_merge_admission_records(
+            repository=repository, pull_request_number=item.pull_request_number
+        )
+        if admission.pull_request_head_sha == item.head_sha
+        for outcome in records.list_merge_landing_outcome_records(
+            admission_id=admission.admission_id
+        )
+    )
 
 
 def _accepted_input_changes(
@@ -36,13 +54,25 @@ def _accepted_input_changes(
         if repository != checklist.repository:
             continue
         item = change.item
+        try:
+            files = read_github_changed_files(
+                request=read,
+                repository_path=repository,
+                pull_request_number=item.pull_request_number,
+                max_file_pages=30,
+            )
+        except (RepositoryEvidenceError, ValueError, click.ClickException):
+            return ()
+        if not any(file.path in {"workspace.toml", "artifact-inputs.toml"} for file in files):
+            continue
+        notes = client_test_notes(item.owner_test_notes)
         if (
             not item.owner_test_notes.strip()
             or item.client_test_notes_error
-            or client_test_notes(item.owner_test_notes).error
+            or notes.error
             or pull_requests_missing_owner_test_notes(item.owner_test_notes)
         ):
-            continue
+            return ()
         decisions = store.list_product_review_decision_records(
             repository=repository, pull_request_number=item.pull_request_number
         )
@@ -57,19 +87,18 @@ def _accepted_input_changes(
             key=lambda decision: (decision.decided_at, decision.record_id),
             default=None,
         )
-        if not latest or latest.decision != "accepted" or latest.head_sha != item.head_sha:
-            continue
-        try:
-            files = read_github_changed_files(
-                request=read,
-                repository_path=repository,
-                pull_request_number=item.pull_request_number,
-                max_file_pages=30,
-            )
-        except (RepositoryEvidenceError, ValueError, click.ClickException):
-            continue
-        if any(file.path in {"workspace.toml", "artifact-inputs.toml"} for file in files):
+        client_accepted = latest is not None and latest.decision == "accepted"
+        client_has_not_rejected = latest is None or client_accepted
+        if client_accepted and latest is not None and latest.head_sha == item.head_sha:
             covered.append(item.model_copy(update={"already_reviewed": True}))
+        elif (
+            client_has_not_rejected
+            and not notes.review_required
+            and _train_landed_this_head(store, repository, item)
+        ):
+            covered.append(item)
+        else:
+            return ()
     return tuple(covered)
 
 

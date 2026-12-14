@@ -9,6 +9,11 @@ from typing import cast
 
 import click
 
+from control_plane.contracts.merge_admission_record import (
+    MergeLandingOutcomeRecord,
+    build_merge_effect_attempt_id,
+)
+from control_plane.contracts.merge_train_controller_state import build_merge_train_controller_key
 from control_plane.contracts.artifact_identity import ArtifactAddonSelector, ArtifactAddonSource
 from control_plane.contracts.product_review import ProductReviewDecisionRecord
 from control_plane.contracts.merge_train_batch import (
@@ -33,6 +38,7 @@ from control_plane.release_review import (
     ReleaseReviewStore,
 )
 from control_plane.storage.filesystem import FilesystemRecordStore
+from tests import test_merge_readiness as readiness_fixtures
 from tests.test_release_review import BASE, HEAD, profile, seed
 
 
@@ -43,13 +49,17 @@ class SharedGitHub:
         self.fail = False
         self.status = "ahead"
         self.input_files: object = []
+        self.input_prs = {1, 99}
         self.website_notes = "Test the website change."
 
     def read(self, path: str) -> object:
         repository = "/".join(path.split("/")[2:4])
         website = repository == profile().repository
         if "/files?" in path:
-            return self.input_files
+            number = int(path.split("/pulls/")[1].split("/")[0])
+            if number in self.input_prs:
+                return self.input_files
+            return [{"filename": "README.md", "status": "modified"}]
         commits = [f"{number:040x}" for number in range(1, 30)] if website else [HEAD]
         if self.fail and not website:
             raise click.ClickException("private provider error")
@@ -820,6 +830,146 @@ class SharedReleaseReviewTests(unittest.TestCase):
                     change = next(iter(changes.values()))
                     self.assertEqual(change.batch_pull_request_number, 1)
                     self.assertTrue(change.feature_name)
+
+    def train_landing(self, number: int, head_sha: str, landed: bool = True) -> None:
+        repository = profile().repository
+        key = build_merge_train_controller_key(repository=repository, base_branch="main")
+        admission = readiness_fixtures._merge_admission(
+            repository=repository,
+            pull_request_number=number,
+            pull_request_head_sha=head_sha,
+            controller_key=key,
+            attempt_id=build_merge_effect_attempt_id(
+                controller_key=key,
+                lease_owner="controller-run-1",
+                lease_acquired_at="2026-08-11T03:00:00Z",
+                landing_plan_id="landing-plan-1",
+                pull_request_number=number,
+                queue_position=2,
+                attempt_sequence=1,
+                expected_effect_sha=readiness_fixtures.CANDIDATE_SHA,
+            ),
+            readiness=readiness_fixtures._evaluate(
+                target=readiness_fixtures._target(
+                    repository=repository,
+                    pull_request_number=number,
+                    pull_request_head_sha=head_sha,
+                ),
+                candidate_evidence=readiness_fixtures._candidate(
+                    repository=repository,
+                    pull_request_number=number,
+                    pull_request_head_sha=head_sha,
+                ),
+                fence_evidence=readiness_fixtures._fence(
+                    controller_repository=repository, controller_key=key
+                ),
+            ),
+        )
+        self.store.create_merge_admission_record_if_absent(admission)
+        if not landed:
+            return
+        self.store.create_merge_landing_outcome_record_if_absent(
+            MergeLandingOutcomeRecord(
+                admission_id=admission.admission_id,
+                admission_binding_sha256=admission.admission_binding_sha256,
+                attempt_id=admission.attempt_id,
+                observation_sequence=1,
+                source="test",
+                repository=admission.repository,
+                base_branch=admission.base_branch,
+                pull_request_number=number,
+                status="landed",
+                reason="provider_and_git_confirmed",
+                provider_effect_attempted=True,
+                observed_pull_request_head_sha=head_sha,
+                observed_pull_request_head_tree_sha=admission.pull_request_head_tree_sha,
+                observed_base_sha="7" * 40,
+                observed_base_tree_sha="8" * 40,
+                merge_commit_sha="9" * 40,
+                merge_commit_tree_sha="a" * 40,
+                base_contains_merge_commit=True,
+                exact_landing_confirmed=True,
+                observed_at="2026-10-04T00:00:00Z",
+            )
+        )
+
+    def remove_inputs(self) -> None:
+        artifact = self.store.read_artifact_manifest("artifact-testing")
+        self.store.write_artifact_manifest(
+            artifact.model_copy(update={"addon_sources": (), "addon_selectors": ()})
+        )
+        self.github.input_files = [{"filename": "artifact-inputs.toml", "status": "modified"}]
+
+    def test_one_engineering_only_train_landing_covers_two_removed_inputs(self) -> None:
+        self.remove_inputs()
+        self.github.input_prs = {1}
+        self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
+        review = self.review()
+        self.assertFalse(review.checklist_complete)
+        self.assertEqual(
+            sum("without review coverage" in blocker for blocker in review.blockers), 2
+        )
+        self.train_landing(1, f"{1:040x}")
+        review = self.review()
+        self.assertTrue(review.checklist_complete, review.blockers)
+        assert review.checklist is not None
+        coverage = next(
+            source
+            for source in review.checklist.shared_sources
+            if source.repository == profile().repository
+        )
+        self.assertEqual([item.pull_request_number for item in coverage.items], [1])
+        self.assertFalse(coverage.items[0].already_reviewed)
+
+    def test_an_earlier_head_acceptance_does_not_block_an_engineering_landing(self) -> None:
+        self.remove_inputs()
+        self.github.input_prs = {1}
+        self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
+        self.accept_input_change(head_sha=HEAD)
+        self.train_landing(1, f"{1:040x}")
+        review = self.review()
+        self.assertTrue(review.checklist_complete, review.blockers)
+
+    def test_engineering_only_coverage_needs_a_landing_of_that_exact_head(self) -> None:
+        for head_sha, landed in ((HEAD, True), (f"{1:040x}", False)):
+            with self.subTest(head_sha=head_sha, landed=landed):
+                self.setUp()
+                self.remove_inputs()
+                self.github.input_prs = {1}
+                self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
+                self.train_landing(1, head_sha, landed)
+                self.assertFalse(self.review().checklist_complete)
+
+    def test_client_visible_input_change_still_needs_the_clients_decision(self) -> None:
+        self.remove_inputs()
+        self.github.input_prs = {1}
+        self.github.website_notes = "Check the converted website."
+        self.train_landing(1, f"{1:040x}")
+        self.assertFalse(self.review().checklist_complete)
+        self.accept_input_change()
+        self.assertTrue(self.review().checklist_complete)
+
+    def test_a_client_decision_other_than_acceptance_is_not_overridden(self) -> None:
+        self.remove_inputs()
+        self.github.input_prs = {1}
+        self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
+        self.train_landing(1, f"{1:040x}")
+        self.store.write_product_review_decision_record(
+            self.accept_input_change().model_copy(
+                update={"decision": "changes_requested", "reason": "Fix it."}
+            )
+        )
+        self.assertFalse(self.review().checklist_complete)
+
+    def test_one_covered_pr_does_not_cover_another_prs_input_change(self) -> None:
+        self.remove_inputs()
+        self.github.input_prs = {1, 2}
+        self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
+        self.train_landing(1, f"{1:040x}")
+        self.accept_input_change()
+        self.assertFalse(self.review().checklist_complete)
+        self.train_landing(2, f"{2:040x}")
+        self.assertTrue(self.review().checklist_complete)
 
     def test_repository_forms_normalize_to_the_same_shared_range(self) -> None:
         artifact = self.store.read_artifact_manifest("artifact-prod")
