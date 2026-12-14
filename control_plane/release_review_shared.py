@@ -17,6 +17,7 @@ from control_plane.release_review_github import (
     pull_requests_missing_owner_test_notes,
     read_release_changes,
 )
+from control_plane.merge_admission import require_merge_admission_record_store
 from control_plane.repository_evidence import RepositoryEvidenceError, read_github_changed_files
 
 if TYPE_CHECKING:
@@ -25,17 +26,19 @@ if TYPE_CHECKING:
 
 def _train_landed(store: object, repository: str, item: ReleaseReviewItem) -> bool:
     """The merge train admitted this exact head and recorded that it landed."""
-    list_admissions = getattr(store, "list_merge_admission_records", None)
-    list_outcomes = getattr(store, "list_merge_landing_outcome_records", None)
-    if not callable(list_admissions) or not callable(list_outcomes):
+    try:
+        records = require_merge_admission_record_store(store)
+    except TypeError:
         return False
     return any(
         outcome.status == "landed"
-        for admission in list_admissions(
+        for admission in records.list_merge_admission_records(
             repository=repository, pull_request_number=item.pull_request_number
         )
         if admission.pull_request_head_sha == item.head_sha
-        for outcome in list_outcomes(admission_id=admission.admission_id)
+        for outcome in records.list_merge_landing_outcome_records(
+            admission_id=admission.admission_id
+        )
     )
 
 
@@ -80,13 +83,14 @@ def _accepted_input_changes(
         decisions = store.list_product_review_decision_records(
             repository=repository, pull_request_number=item.pull_request_number
         )
+        owner_decisions = [
+            decision
+            for decision in decisions
+            if decision.product == checklist.product
+            and decision.owner_github_id == checklist.owner_github_id
+        ]
         latest = max(
-            (
-                decision
-                for decision in decisions
-                if decision.product == checklist.product
-                and decision.owner_github_id == checklist.owner_github_id
-            ),
+            owner_decisions,
             key=lambda decision: (decision.decided_at, decision.record_id),
             default=None,
         )
