@@ -57,7 +57,15 @@ def _accepted_input_changes(
             key=lambda decision: (decision.decided_at, decision.record_id),
             default=None,
         )
-        if not latest or latest.decision != "accepted" or latest.head_sha != item.head_sha:
+        # The train lands an engineering-only change on its Ready head without
+        # a Client decision; its recorded batch entry is that landing evidence.
+        engineering_only = (
+            change.batch_pull_request_number is not None
+            and not client_test_notes(item.owner_test_notes).review_required
+        )
+        if latest is None and not engineering_only:
+            continue
+        if latest and (latest.decision != "accepted" or latest.head_sha != item.head_sha):
             continue
         try:
             files = read_github_changed_files(

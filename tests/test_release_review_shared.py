@@ -821,6 +821,80 @@ class SharedReleaseReviewTests(unittest.TestCase):
                     self.assertEqual(change.batch_pull_request_number, 1)
                     self.assertTrue(change.feature_name)
 
+    def test_engineering_only_train_landing_covers_removed_inputs(self) -> None:
+        # OPW's shape: one engineering-only PR, landed in a train batch on its
+        # Ready head, removed two build inputs.
+        artifact = self.store.read_artifact_manifest("artifact-testing")
+        self.store.write_artifact_manifest(
+            artifact.model_copy(update={"addon_sources": (), "addon_selectors": ()})
+        )
+        self.github.input_files = [{"filename": "workspace.toml", "status": "modified"}]
+        engineering = f"{NOTHING_TO_TEST}: deletes a finished one-time conversion."
+        for notes, batched, decision, covered in (
+            (engineering, True, None, True),
+            (engineering, False, None, False),
+            ("Check the converted website.", True, None, False),
+            (engineering, True, "changes_requested", False),
+        ):
+            with self.subTest(notes=notes, batched=batched, decision=decision):
+                self.github.website_notes = (
+                    f"### #99 Delete the conversion\n\n{notes}" if batched else notes
+                )
+                # One decision record, kept off #99 unless the case needs it.
+                recorded = self.accept_input_change(99 if decision else 998, HEAD)
+                if decision:
+                    self.store.write_product_review_decision_record(
+                        recorded.model_copy(update={"decision": decision, "reason": "Fix it."})
+                    )
+                self.store.write_merge_train_batch_landing_plan_record(
+                    MergeTrainBatchLandingPlanRecord(
+                        record_id="input-batch",
+                        source="test",
+                        updated_at="2026-10-04T00:00:00Z",
+                        landing_plan=MergeTrainBatchLandingPlan(
+                            plan_id="input-batch",
+                            batch_id="input-batch",
+                            repository=profile().repository,
+                            base_branch="main",
+                            candidate_ref="launchplane/train/input-batch",
+                            candidate_sha=f"{1:040x}",
+                            policy_key="test",
+                            policy_sha256="f" * 64,
+                            created_at="2026-10-04T00:00:00Z",
+                            candidate_pull_request_number=1 if batched else 98,
+                            entries=(
+                                MergeTrainBatchLandingEntry(
+                                    pull_request_number=99,
+                                    position=1,
+                                    expected_head_sha=HEAD,
+                                    expected_base_sha=BASE,
+                                    merge_method="merge",
+                                    status="merged",
+                                    merge_commit_sha=f"{1:040x}",
+                                ),
+                            ),
+                        ),
+                    )
+                )
+                review = self.review()
+                self.assertEqual(review.checklist_complete, covered, review.blockers)
+                if covered:
+                    assert review.checklist is not None
+                    coverage = next(
+                        source
+                        for source in review.checklist.shared_sources
+                        if source.repository == profile().repository
+                    )
+                    self.assertEqual(
+                        (coverage.items[0].pull_request_number, coverage.items[0].head_sha),
+                        (99, HEAD),
+                    )
+                else:
+                    self.assertTrue(
+                        any("without review coverage" in blocker for blocker in review.blockers),
+                        review.blockers,
+                    )
+
     def test_repository_forms_normalize_to_the_same_shared_range(self) -> None:
         artifact = self.store.read_artifact_manifest("artifact-prod")
         self.store.write_artifact_manifest(

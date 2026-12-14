@@ -144,7 +144,9 @@ Missing, ambiguous or unpinned source evidence appears as UNKNOWN and blocks
 Client acceptance while known ranges remain visible. An added, removed or
 repository-replaced input is covered by a product PR in the release range that
 changed `workspace.toml` or `artifact-inputs.toml`, has valid Client test notes,
-and has the Client's latest accepted decision for its exact head. The checklist
+and has the Client's latest accepted decision for its exact head. A merge-train
+batch constituent whose notes are engineering-only and that has no Client
+decision is covered by the train's recorded landing on its Ready head. The checklist
 lists the transitions with that PR. Otherwise the existing blocker remains;
 ordinary release acceptance cannot waive missing coverage. Changed floating
 selectors still need review coverage. Replacing a floating selector
