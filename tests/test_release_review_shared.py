@@ -928,7 +928,7 @@ class SharedReleaseReviewTests(unittest.TestCase):
         self.remove_inputs()
         self.github.input_prs = {1}
         self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
-        self.accept_input_change(1, HEAD)
+        self.accept_input_change(head_sha=HEAD)
         self.train_landing(1, f"{1:040x}")
         review = self.review()
         self.assertTrue(review.checklist_complete, review.blockers)
