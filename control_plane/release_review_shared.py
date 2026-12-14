@@ -23,12 +23,34 @@ if TYPE_CHECKING:
     from control_plane.release_review import ReleaseReviewStore
 
 
+def _train_landed(store: object, repository: str, item: ReleaseReviewItem) -> bool:
+    """The merge train admitted this exact head and recorded that it landed."""
+    list_admissions = getattr(store, "list_merge_admission_records", None)
+    list_outcomes = getattr(store, "list_merge_landing_outcome_records", None)
+    if not callable(list_admissions) or not callable(list_outcomes):
+        return False
+    return any(
+        outcome.status == "landed"
+        for admission in list_admissions(
+            repository=repository, pull_request_number=item.pull_request_number
+        )
+        if admission.pull_request_head_sha == item.head_sha
+        for outcome in list_outcomes(admission_id=admission.admission_id)
+    )
+
+
 def _accepted_input_changes(
     *,
     checklist: ReleaseChecklist,
     read: GitHubRead,
     store: "ReleaseReviewStore",
 ) -> tuple[ReleaseReviewItem, ...]:
+    """Every product PR that changed build inputs, if each one is covered.
+
+    A PR is covered by the Client's latest accepted decision on its head, or,
+    with no Client decision, by engineering-only notes and the train's landing
+    of that head. One uncovered or unreadable input change covers nothing.
+    """
     from control_plane.release_invitation_changes import InvitationEvidenceStore, _release_items
 
     covered = []
@@ -36,37 +58,6 @@ def _accepted_input_changes(
         if repository != checklist.repository:
             continue
         item = change.item
-        if (
-            not item.owner_test_notes.strip()
-            or item.client_test_notes_error
-            or client_test_notes(item.owner_test_notes).error
-            or pull_requests_missing_owner_test_notes(item.owner_test_notes)
-        ):
-            continue
-        decisions = store.list_product_review_decision_records(
-            repository=repository, pull_request_number=item.pull_request_number
-        )
-        owner_decisions = [
-            decision
-            for decision in decisions
-            if decision.product == checklist.product
-            and decision.owner_github_id == checklist.owner_github_id
-        ]
-        latest = max(
-            owner_decisions,
-            key=lambda decision: (decision.decided_at, decision.record_id),
-            default=None,
-        )
-        # The train lands an engineering-only change on its Ready head without
-        # a Client decision; its recorded batch entry is that landing evidence.
-        engineering_only = (
-            change.batch_pull_request_number is not None
-            and not client_test_notes(item.owner_test_notes).review_required
-        )
-        if latest is None and not engineering_only:
-            continue
-        if latest and (latest.decision != "accepted" or latest.head_sha != item.head_sha):
-            continue
         try:
             files = read_github_changed_files(
                 request=read,
@@ -75,9 +66,36 @@ def _accepted_input_changes(
                 max_file_pages=30,
             )
         except (RepositoryEvidenceError, ValueError, click.ClickException):
+            return ()
+        if not any(file.path in {"workspace.toml", "artifact-inputs.toml"} for file in files):
             continue
-        if any(file.path in {"workspace.toml", "artifact-inputs.toml"} for file in files):
-            covered.append(item.model_copy(update={"already_reviewed": True}))
+        notes = client_test_notes(item.owner_test_notes)
+        if (
+            not item.owner_test_notes.strip()
+            or item.client_test_notes_error
+            or notes.error
+            or pull_requests_missing_owner_test_notes(item.owner_test_notes)
+        ):
+            return ()
+        decisions = store.list_product_review_decision_records(
+            repository=repository, pull_request_number=item.pull_request_number
+        )
+        latest = max(
+            (
+                decision
+                for decision in decisions
+                if decision.product == checklist.product
+                and decision.owner_github_id == checklist.owner_github_id
+            ),
+            key=lambda decision: (decision.decided_at, decision.record_id),
+            default=None,
+        )
+        if latest is None:
+            if notes.review_required or not _train_landed(store, repository, item):
+                return ()
+        elif latest.decision != "accepted" or latest.head_sha != item.head_sha:
+            return ()
+        covered.append(item.model_copy(update={"already_reviewed": True}))
     return tuple(covered)
 
 
