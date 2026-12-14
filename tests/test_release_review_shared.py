@@ -900,9 +900,7 @@ class SharedReleaseReviewTests(unittest.TestCase):
         )
         self.github.input_files = [{"filename": "artifact-inputs.toml", "status": "modified"}]
 
-    def test_engineering_only_train_landing_covers_removed_inputs(self) -> None:
-        # OPW's shape: one engineering-only PR, landed by the merge train on
-        # its Ready head, removed two build inputs.
+    def test_one_engineering_only_train_landing_covers_two_removed_inputs(self) -> None:
         self.remove_inputs()
         self.github.input_prs = {1}
         self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
@@ -921,7 +919,6 @@ class SharedReleaseReviewTests(unittest.TestCase):
             if source.repository == profile().repository
         )
         self.assertEqual([item.pull_request_number for item in coverage.items], [1])
-        # No Client decision exists, so the page must not say the Client accepted it.
         self.assertFalse(coverage.items[0].already_reviewed)
 
     def test_an_earlier_head_acceptance_does_not_block_an_engineering_landing(self) -> None:
@@ -933,8 +930,7 @@ class SharedReleaseReviewTests(unittest.TestCase):
         review = self.review()
         self.assertTrue(review.checklist_complete, review.blockers)
 
-    def test_engineering_only_coverage_needs_the_trains_landing_of_that_head(self) -> None:
-        # Landed at another head, or admitted at this head with no landing.
+    def test_engineering_only_coverage_needs_a_landing_of_that_exact_head(self) -> None:
         for head_sha, landed in ((HEAD, True), (f"{1:040x}", False)):
             with self.subTest(head_sha=head_sha, landed=landed):
                 self.setUp()
@@ -965,13 +961,12 @@ class SharedReleaseReviewTests(unittest.TestCase):
         )
         self.assertFalse(self.review().checklist_complete)
 
-    def test_every_input_change_in_the_release_must_be_covered(self) -> None:
+    def test_one_covered_pr_does_not_cover_another_prs_input_change(self) -> None:
         self.remove_inputs()
         self.github.input_prs = {1, 2}
         self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
         self.train_landing(1, f"{1:040x}")
         self.accept_input_change()
-        # PR 2 changed inputs too, with no Client decision and no train landing.
         self.assertFalse(self.review().checklist_complete)
         self.train_landing(2, f"{2:040x}")
         self.assertTrue(self.review().checklist_complete)

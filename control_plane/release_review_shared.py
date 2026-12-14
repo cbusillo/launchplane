@@ -24,8 +24,7 @@ if TYPE_CHECKING:
     from control_plane.release_review import ReleaseReviewStore
 
 
-def _train_landed(store: object, repository: str, item: ReleaseReviewItem) -> bool:
-    """The merge train admitted this exact head and recorded that it landed."""
+def _train_landed_this_head(store: object, repository: str, item: ReleaseReviewItem) -> bool:
     try:
         records = require_merge_admission_record_store(store)
     except TypeError:
@@ -48,12 +47,6 @@ def _accepted_input_changes(
     read: GitHubRead,
     store: "ReleaseReviewStore",
 ) -> tuple[ReleaseReviewItem, ...]:
-    """Every product PR that changed build inputs, if each one is covered.
-
-    A PR is covered by the Client's latest accepted decision on its head, or,
-    unless the Client's latest decision is not an acceptance, by
-    engineering-only notes and the train's landing of that head. One uncovered or unreadable input change covers nothing.
-    """
     from control_plane.release_invitation_changes import InvitationEvidenceStore, _release_items
 
     covered = []
@@ -94,16 +87,15 @@ def _accepted_input_changes(
             key=lambda decision: (decision.decided_at, decision.record_id),
             default=None,
         )
-        accepted = latest is not None and latest.decision == "accepted"
-        if accepted and latest is not None and latest.head_sha == item.head_sha:
+        client_accepted = latest is not None and latest.decision == "accepted"
+        client_has_not_rejected = latest is None or client_accepted
+        if client_accepted and latest is not None and latest.head_sha == item.head_sha:
             covered.append(item.model_copy(update={"already_reviewed": True}))
         elif (
-            (latest is None or accepted)
+            client_has_not_rejected
             and not notes.review_required
-            and _train_landed(store, repository, item)
+            and _train_landed_this_head(store, repository, item)
         ):
-            # An earlier-head acceptance is stale, not a rejection; the train
-            # still landed this head as engineering-only.
             covered.append(item)
         else:
             return ()
