@@ -51,8 +51,8 @@ def _accepted_input_changes(
     """Every product PR that changed build inputs, if each one is covered.
 
     A PR is covered by the Client's latest accepted decision on its head, or,
-    with no Client decision, by engineering-only notes and the train's landing
-    of that head. One uncovered or unreadable input change covers nothing.
+    unless the Client's latest decision is not an acceptance, by
+    engineering-only notes and the train's landing of that head. One uncovered or unreadable input change covers nothing.
     """
     from control_plane.release_invitation_changes import InvitationEvidenceStore, _release_items
 
@@ -94,12 +94,19 @@ def _accepted_input_changes(
             key=lambda decision: (decision.decided_at, decision.record_id),
             default=None,
         )
-        if latest is None:
-            if notes.review_required or not _train_landed(store, repository, item):
-                return ()
-        elif latest.decision != "accepted" or latest.head_sha != item.head_sha:
+        accepted = latest is not None and latest.decision == "accepted"
+        if accepted and latest is not None and latest.head_sha == item.head_sha:
+            covered.append(item.model_copy(update={"already_reviewed": True}))
+        elif (
+            (latest is None or accepted)
+            and not notes.review_required
+            and _train_landed(store, repository, item)
+        ):
+            # An earlier-head acceptance is stale, not a rejection; the train
+            # still landed this head as engineering-only.
+            covered.append(item)
+        else:
             return ()
-        covered.append(item.model_copy(update={"already_reviewed": True}))
     return tuple(covered)
 
 

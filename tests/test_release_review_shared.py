@@ -921,6 +921,17 @@ class SharedReleaseReviewTests(unittest.TestCase):
             if source.repository == profile().repository
         )
         self.assertEqual([item.pull_request_number for item in coverage.items], [1])
+        # No Client decision exists, so the page must not say the Client accepted it.
+        self.assertFalse(coverage.items[0].already_reviewed)
+
+    def test_an_earlier_head_acceptance_does_not_block_an_engineering_landing(self) -> None:
+        self.remove_inputs()
+        self.github.input_prs = {1}
+        self.github.website_notes = f"{NOTHING_TO_TEST}: deletes a finished conversion."
+        self.accept_input_change(1, HEAD)
+        self.train_landing(1, f"{1:040x}")
+        review = self.review()
+        self.assertTrue(review.checklist_complete, review.blockers)
 
     def test_engineering_only_coverage_needs_the_trains_landing_of_that_head(self) -> None:
         # Landed at another head, or admitted at this head with no landing.

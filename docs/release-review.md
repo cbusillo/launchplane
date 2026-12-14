@@ -145,8 +145,9 @@ Client acceptance while known ranges remain visible. An added, removed or
 repository-replaced input is covered when every product PR in the release range
 that changed `workspace.toml` or `artifact-inputs.toml` has valid Client test
 notes and either the Client's latest accepted decision for its exact head or,
-with no Client decision, engineering-only notes and the merge train's recorded
-admission and landing of that exact head. The checklist lists the transitions
+unless that latest decision is something other than acceptance, engineering-only
+notes and the merge train's recorded admission and landing of that exact head.
+Only exact-head acceptance is shown as the Client having accepted the preview. The checklist lists the transitions
 with those PRs. Otherwise the existing blocker remains;
 ordinary release acceptance cannot waive missing coverage. Changed floating
 selectors still need review coverage. Replacing a floating selector
