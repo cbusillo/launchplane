@@ -126,6 +126,11 @@ class ReleaseChecklist(BaseModel):
     items: tuple[ReleaseReviewItem, ...]
     untracked_commits: tuple[str, ...] = ()
     additional_changes: tuple[str, ...] = ()
+    removed_input_decisions: dict[str, str] = Field(
+        default_factory=dict,
+        exclude_if=lambda value: not value,
+        json_schema_extra={"x-launchplane-optional-response": True},
+    )
     initial_version: InitialVersionReview | None = Field(
         default=None,
         exclude_if=lambda value: value is None,

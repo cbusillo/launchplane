@@ -18,6 +18,93 @@ from control_plane.contracts.preview_record import PreviewRecord
 GitHubRead = Callable[[str], object]
 
 
+_REMOVAL_ASSERTION = re.compile(
+    r"^(?:(?:So )?(?:the )?removal of `([^`]+)` is intended(?: and [^.]+ does not need it)?"
+    r'|Director decision(?: \([^\n]*\))?: "?Remove `([^`]+)`)[.!]"?(?:\s|$)',
+    re.IGNORECASE,
+)
+
+
+def recorded_input_removal_decisions(
+    *, read: GitHubRead, repository: str, artifact_id: str, trusted_authors: set[int]
+) -> dict[str, str]:
+    if not trusted_authors or not re.fullmatch(r"[a-zA-Z0-9_./-]+", artifact_id):
+        return {}
+    query = quote(f'repo:{repository} is:issue in:body "{artifact_id}"', safe="")
+    references: dict[str, tuple[int, int]] = {}
+    result = read(f"/search/issues?q={query}&per_page=10")
+    if not isinstance(result, dict) or result.get("incomplete_results") is not False:
+        raise ValueError("Removal decision issue search is incomplete.")
+    issues = result.get("items")
+    if not isinstance(issues, list) or result.get("total_count") != len(issues):
+        raise ValueError("Removal decision issue search is incomplete.")
+    for issue in issues:
+        if (
+            not isinstance(issue, dict)
+            or type(number := issue.get("number")) is not int
+            or number < 1
+            or not isinstance(repository_url := issue.get("repository_url"), str)
+            or repository_url.casefold() != f"https://api.github.com/repos/{repository}".casefold()
+            or not isinstance(author := issue.get("user"), dict)
+            or (
+                author.get("login") != repository.partition("/")[0]
+                and not _trusted_app_author(author, trusted_authors)
+            )
+            or not isinstance(issue_body := issue.get("body"), str)
+            or f"`{artifact_id}`" not in issue_body
+        ):
+            continue
+        path = f"/repos/{repository}/issues/{number}"
+        for page in range(1, 11):
+            comments = read(f"{path}/comments?per_page=100&page={page}")
+            if not isinstance(comments, list):
+                raise ValueError("Removal decision comments are unavailable.")
+            for comment in comments:
+                decision = _input_removal_comment(comment, trusted_authors)
+                if decision is not None:
+                    name, comment_id = decision
+                    references[name] = min(
+                        references.get(name, (comment_id, number)), (comment_id, number)
+                    )
+            if len(comments) < 100:
+                break
+        else:
+            raise ValueError("Removal decision comments are incomplete.")
+    return {
+        name: f"https://github.com/{repository}/issues/{number}#issuecomment-{comment_id}"
+        for name, (comment_id, number) in references.items()
+    }
+
+
+def _trusted_app_author(author: object, trusted_authors: set[int]) -> bool:
+    return (
+        isinstance(author, dict)
+        and author.get("type") == "Bot"
+        and type(author.get("id")) is int
+        and author["id"] in trusted_authors
+    )
+
+
+def _input_removal_comment(comment: object, trusted_authors: set[int]) -> tuple[str, int] | None:
+    if not isinstance(comment, dict):
+        return None
+    body = comment.get("body")
+    comment_id = comment.get("id")
+    if (
+        not _trusted_app_author(comment.get("user"), trusted_authors)
+        or not isinstance(comment.get("performed_via_github_app"), dict)
+        or type(comment_id) is not int
+        or comment_id < 1
+        or not isinstance(body, str)
+        or not body.startswith(("Director decision (", "Director decision:"))
+    ):
+        return None
+    for line, _, fence in _markdown_lines(body):
+        if not fence and (match := _REMOVAL_ASSERTION.match(line.strip())):
+            return (match[1] or match[2]).casefold(), comment_id
+    return None
+
+
 def recorded_preview_hosts(records: Iterable[PreviewRecord], *, repository: str) -> tuple[str, ...]:
     """A bare anchor name alone does not identify a product across owners/contexts."""
     return tuple(

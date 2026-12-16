@@ -16,8 +16,13 @@ from control_plane.release_review_github import (
     GitHubRead,
     pull_requests_missing_owner_test_notes,
     read_release_changes,
+    recorded_input_removal_decisions,
 )
 from control_plane.merge_admission import require_merge_admission_record_store
+from control_plane.merge_train_policy_source import (
+    MergeTrainPolicyStoreMissingError,
+    resolve_merge_train_policy_record,
+)
 from control_plane.repository_evidence import RepositoryEvidenceError, read_github_changed_files
 
 if TYPE_CHECKING:
@@ -115,6 +120,19 @@ def _selectors(artifact: ArtifactIdentityManifest, repository: str) -> dict[str,
     return selectors
 
 
+def _trusted_decision_authors(store: object, repository: str) -> set[int]:
+    try:
+        policy = resolve_merge_train_policy_record(store).policy
+    except MergeTrainPolicyStoreMissingError:
+        return set()
+    return {
+        actor
+        for target in policy.policies
+        if target.repository.casefold() == repository.casefold()
+        for actor in target.enqueue.trusted_automation_github_user_ids
+    }
+
+
 def read_shared_source_changes(
     *,
     production: ArtifactIdentityManifest,
@@ -125,11 +143,12 @@ def read_shared_source_changes(
     review_label: str = "owner-review",
     policy_store: object = None,
     product_checklist: ReleaseChecklist | None = None,
-) -> tuple[tuple[SharedSourceReview, ...], tuple[str, ...]]:
+) -> tuple[tuple[SharedSourceReview, ...], tuple[str, ...], dict[str, str]]:
     before_inputs, before_unknown = verified_release_inputs(production)
     after_inputs, after_unknown = verified_release_inputs(candidate)
     unexplained = list(dict.fromkeys((*before_unknown, *after_unknown)))
     transitions = {}
+    removals = {}
     ranges = set()
     for name in sorted(before_inputs.keys() | after_inputs.keys()):
         before = before_inputs.get(name)
@@ -149,6 +168,8 @@ def read_shared_source_changes(
             transitions[name] = (
                 f"{name}: UNKNOWN input was added or removed without review coverage."
             )
+            if before is not None and before.has_source_identity:
+                removals[name] = before.repository
             continue
         if not before.has_source_identity or not after.has_source_identity:
             continue
@@ -168,6 +189,7 @@ def read_shared_source_changes(
         before_selectors, after_selectors = {}, {}
         unexplained.append("Shared release input source selection is UNKNOWN or ambiguous.")
     reviews = []
+    removed_input_decisions = {}
     if transitions:
         coverage: tuple[ReleaseReviewItem, ...] = ()
         if product_checklist is not None and policy_store is not None:
@@ -195,7 +217,38 @@ def read_shared_source_changes(
                 )
             )
         else:
-            unexplained.extend(transitions.values())
+            decisions = (
+                recorded_input_removal_decisions(
+                    read=read,
+                    repository=repository,
+                    artifact_id=candidate.artifact_id,
+                    trusted_authors=_trusted_decision_authors(policy_store, repository),
+                )
+                if removals
+                else {}
+            )
+            for name, source_repository in removals.items():
+                aliases = [name.casefold()]
+                if name.startswith("Addon "):
+                    aliases.append(source_repository)
+                    short = source_repository.rsplit("/", 1)[-1]
+                    if (
+                        sum(
+                            other.startswith("Addon ") and other.endswith(f"/{short}")
+                            for other in before_inputs.keys() | after_inputs.keys()
+                        )
+                        == 1
+                    ):
+                        aliases.append(short)
+                if reference := next(
+                    (decisions[alias] for alias in aliases if alias in decisions), ""
+                ):
+                    removed_input_decisions[name] = reference
+            unexplained.extend(
+                blocker
+                for name, blocker in transitions.items()
+                if name not in removed_input_decisions
+            )
     for key in sorted(after_selectors):
         if before_selectors.get(key) != after_selectors.get(key):
             unexplained.append(
@@ -229,4 +282,4 @@ def read_shared_source_changes(
                 untracked_commits=untracked,
             )
         )
-    return tuple(reviews), tuple(dict.fromkeys(unexplained))
+    return tuple(reviews), tuple(dict.fromkeys(unexplained)), removed_input_decisions

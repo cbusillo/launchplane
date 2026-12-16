@@ -673,20 +673,28 @@ def build_release_review(
     )
     if profile.driver_id == "odoo" and not isinstance(production, AbsentProduction):
         try:
-            shared_sources, additional_changes = read_shared_source_changes(
-                production=store.read_artifact_manifest(production.artifact_id),
-                candidate=store.read_artifact_manifest(candidate.artifact_id),
-                repository=profile.repository,
-                read=read,
-                preview_hosts=preview_hosts,
-                review_label=profile.owner.review_label,
-                policy_store=store,
-                product_checklist=checklist,
+            shared_sources, additional_changes, removed_input_decisions = (
+                read_shared_source_changes(
+                    production=store.read_artifact_manifest(production.artifact_id),
+                    candidate=store.read_artifact_manifest(candidate.artifact_id),
+                    repository=profile.repository,
+                    read=read,
+                    preview_hosts=preview_hosts,
+                    review_label=profile.owner.review_label,
+                    policy_store=store,
+                    product_checklist=checklist,
+                )
             )
+        except ReleaseEvidenceUnavailable:
+            raise
         except (ValueError, click.ClickException) as error:
             raise ReleaseEvidenceUnavailable("github_read_failed") from error
         checklist = checklist.model_copy(
-            update={"shared_sources": shared_sources, "additional_changes": additional_changes}
+            update={
+                "shared_sources": shared_sources,
+                "additional_changes": additional_changes,
+                "removed_input_decisions": removed_input_decisions,
+            }
         )
     if initial_version is not None:
         from control_plane.initial_version_review import recorded_initial_version_notes
@@ -897,7 +905,11 @@ def current_release_review(
             def read(path: str) -> object:
                 # Each repository uses its existing scoped App access, including shared sources.
                 parts = path.split("/")
-                repository = unquote("/".join(parts[2:4]))
+                repository = (
+                    profile.repository
+                    if path.startswith("/search/issues?")
+                    else unquote("/".join(parts[2:4]))
+                )
                 if repository not in tokens:
                     tokens[repository] = credentials.enter_context(
                         launchplane_github_token(
