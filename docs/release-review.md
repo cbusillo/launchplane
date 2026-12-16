@@ -157,6 +157,17 @@ Missing or invalid addon evidence and incomplete shared ranges still block.
 Existing release identities and saved decisions keep their serialized shape; a newly compiled checklist binds
 its additional source ranges and notes to the exact acceptance.
 
+When a verified source input was removed and lacks per-PR coverage, Launchplane
+looks for a product issue whose body names the current candidate's artifact ID
+in backticks. The repository owner or trusted automation must have opened it.
+A `Director decision` comment on that issue must come from GitHub App
+automation trusted by the repository's merge policy and state that removal of
+the named input is intended. For example, it can begin
+with `Director decision: Remove` followed by the input in backticks and a period.
+An addon can use its full repository or its unambiguous short name. Launchplane
+keeps the input and comment URL in the checklist, bound to its digest. The
+ordinary release request still cites the decision to request the release.
+
 ## Generic-web production settings
 
 The reviewed generic-web candidate includes the production lane's non-secret

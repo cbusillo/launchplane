@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from typing import cast
+from urllib.parse import parse_qs, urlsplit
 
 import click
 
@@ -15,6 +16,7 @@ from control_plane.contracts.merge_admission_record import (
 )
 from control_plane.contracts.merge_train_controller_state import build_merge_train_controller_key
 from control_plane.contracts.artifact_identity import ArtifactAddonSelector, ArtifactAddonSource
+from control_plane.contracts.merge_train_policy import MergeTrainPolicyRecord
 from control_plane.contracts.product_review import ProductReviewDecisionRecord
 from control_plane.contracts.merge_train_batch import (
     MergeTrainBatchLandingEntry,
@@ -35,10 +37,12 @@ from control_plane.release_review import (
     checklist_digest,
     current_release_review,
     release_version,
+    ReleaseEvidenceUnavailable,
     ReleaseReviewStore,
 )
 from control_plane.storage.filesystem import FilesystemRecordStore
 from tests import test_merge_readiness as readiness_fixtures
+from tests.merge_train_policy_fixtures import build_test_merge_train_policy
 from tests.test_release_review import BASE, HEAD, profile, seed
 
 
@@ -51,8 +55,32 @@ class SharedGitHub:
         self.input_files: object = []
         self.input_prs = {1, 99}
         self.website_notes = "Test the website change."
+        self.decision_comments: list[dict[str, object]] = []
+        self.decision_issue_body = "The candidate is `artifact-testing`."
+        self.decision_issue_author = profile().repository.partition("/")[0]
+        self.decision_search_incomplete = False
 
     def read(self, path: str) -> object:
+        repository = profile().repository
+        if path.startswith("/search/issues?"):
+            query = parse_qs(urlsplit(path).query)["q"][0]
+            if f'repo:{repository} is:issue in:body "artifact-testing"' != query:
+                return {"incomplete_results": False, "total_count": 0, "items": []}
+            return {
+                "incomplete_results": self.decision_search_incomplete,
+                "total_count": 1,
+                "items": [
+                    {
+                        "number": 87,
+                        "repository_url": f"https://api.github.com/repos/{repository}",
+                        "body": self.decision_issue_body,
+                        "user": {"login": self.decision_issue_author},
+                    }
+                ],
+            }
+        if path.startswith(f"/repos/{repository}/issues/87/comments?"):
+            page = int(parse_qs(urlsplit(path).query)["page"][0])
+            return self.decision_comments[100 * (page - 1) : 100 * page]
         repository = "/".join(path.split("/")[2:4])
         website = repository == profile().repository
         if "/files?" in path:
@@ -351,7 +379,7 @@ class SharedReleaseReviewTests(unittest.TestCase):
         payload["build_provenance"]["build_tools"][0]["source_ref"] = HEAD
         payload["dependency_provenance"]["uv_locks"][0]["source_ref"] = HEAD
         candidate = ArtifactIdentityManifest.model_validate(payload)
-        ranges, unknown = read_shared_source_changes(
+        ranges, unknown, _removal_decisions = read_shared_source_changes(
             production=production,
             candidate=candidate,
             repository=profile().repository,
@@ -632,6 +660,106 @@ class SharedReleaseReviewTests(unittest.TestCase):
         self.store.write_artifact_manifest(production.model_copy(update={"addon_selectors": ()}))
         self.store.write_artifact_manifest(original)
         self.assertFalse(self.review().checklist_complete)
+
+    def test_only_a_recorded_director_decision_covers_an_unreviewed_removal(self) -> None:
+        author_id = 42
+        product_repository = profile().repository
+        self.github.input_files = [{"filename": "workspace.toml", "status": "modified"}]
+        self.store.write_merge_train_policy_record(
+            MergeTrainPolicyRecord(
+                record_id="merge-train-policy-test",
+                source="test",
+                updated_at="2026-10-06T00:00:00Z",
+                policy=build_test_merge_train_policy(
+                    repository=product_repository, trusted_automation_github_user_ids=(author_id,)
+                ),
+            )
+        )
+        original = self.store.read_artifact_manifest("artifact-testing")
+        removed_source = original.addon_sources[1]
+        removal = original.model_copy(
+            update={
+                "addon_sources": original.addon_sources[:1],
+                "addon_selectors": original.addon_selectors[:1],
+            }
+        )
+        self.store.write_artifact_manifest(removal)
+        without_citation = self.review()
+        self.assertFalse(without_citation.checklist_complete)
+        self.assertTrue(
+            any(removed_source.repository in blocker for blocker in without_citation.blockers)
+        )
+
+        decision = {
+            "id": 81,
+            "user": {"id": author_id, "type": "Bot"},
+            "performed_via_github_app": {"id": 1},
+            "body": (
+                'Director decision (in the Supervisor session): "We no longer need this addon."\n\n'
+                "So the removal of `disable-online` is intended and the product does not need it. "
+                "The release plan still needs to use this decision."
+            ),
+        }
+        for invalid in (
+            {"user": {"id": author_id + 1, "type": "Bot"}},
+            {"user": {"id": author_id, "type": "User"}},
+            {"performed_via_github_app": None},
+            {"body": "Director decision: Remove `example/other`."},
+            {"body": "Director decision: Keep `example/disable-online`."},
+            {
+                "body": "Director decision: Reverted.\n\n"
+                "The removal of `disable-online` is intended and was reverted."
+            },
+            {
+                "body": "Director decision: Review deferred.\n\n```\nThe removal of `disable-online` is intended.\n```"
+            },
+        ):
+            with self.subTest(invalid=invalid):
+                self.github.decision_comments = [{**decision, **invalid}]
+                self.assertEqual(self.review().blockers, without_citation.blockers)
+
+        self.github.decision_comments = [{}] * 100 + [decision]
+        current_issue_body = self.github.decision_issue_body
+        self.github.decision_issue_body = "The candidate is `artifact-testing-previous`."
+        self.assertEqual(self.review().blockers, without_citation.blockers)
+        self.github.decision_issue_body = current_issue_body
+        original_issue_author = self.github.decision_issue_author
+        self.github.decision_issue_author = "another-user"
+        self.assertEqual(self.review().blockers, without_citation.blockers)
+        self.github.decision_issue_author = original_issue_author
+        self.github.decision_search_incomplete = True
+        with self.assertRaises(ReleaseEvidenceUnavailable) as unavailable:
+            self.review()
+        self.assertEqual(unavailable.exception.code, "github_read_failed")
+        self.github.decision_search_incomplete = False
+        covered = self.review()
+        self.assertTrue(covered.checklist_complete, covered.blockers)
+        self.assertNotEqual(covered.checklist_digest, without_citation.checklist_digest)
+        citation = {
+            f"Addon {removed_source.repository}": f"https://github.com/{product_repository}/issues/87#issuecomment-81"
+        }
+        self.accept()
+        accepted = self.review()
+        assert accepted.latest_decision is not None
+        self.assertEqual(accepted.latest_decision.checklist.removed_input_decisions, citation)
+
+        self.github.decision_comments = [
+            {**decision, "body": f"Director decision: Remove `{removed_source.repository}`."}
+        ]
+        self.assertTrue(self.review().approved)
+        addition = ArtifactAddonSource(repository="example/new", ref=HEAD)
+        self.github.decision_comments.append(
+            {**decision, "id": 82, "body": "Director decision: Remove `example/new`."}
+        )
+        self.store.write_artifact_manifest(
+            removal.model_copy(update={"addon_sources": (*removal.addon_sources, addition)})
+        )
+        mixed = self.review()
+        self.assertFalse(mixed.checklist_complete)
+        self.assertEqual(len(mixed.blockers), 1)
+        self.assertIn(addition.repository, mixed.blockers[0])
+        assert mixed.checklist is not None
+        self.assertEqual(mixed.checklist.removed_input_decisions, citation)
 
     def test_input_transitions_need_accepted_product_input_changes(self) -> None:
         original = self.store.read_artifact_manifest("artifact-testing")
