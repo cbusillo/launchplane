@@ -352,7 +352,7 @@
           "checklist_digest",
           "decision_reference"
         ],
-        "schema_fingerprint_sha256": "68c9fcfe7b1ec5fe8a22579c900efc48c4f6385d7252fb3f23bebfa862789ee2",
+        "schema_fingerprint_sha256": "afbd5c0080e5274d1aa9af62ecbe91838a07e2886b5926ab48fc6722fe91f16e",
         "supported_surfaces": [
           "service_api",
           "browser"
@@ -1711,8 +1711,8 @@
   },
   "normalization_version": 1,
   "provenance": {
-    "source_commit_sha": "8d56e8a8337e3d211f67d57c931d2e143f28d535"
+    "source_commit_sha": "cfb2f3041121885f2b7c3cf7a82350f1624eff06"
   },
   "schema_version": 1,
-  "semantic_digest_sha256": "8dde1741c3721a799e41939939574e31f972373c8d2bbc3269e89c3c4eba1f72"
+  "semantic_digest_sha256": "6e2e7c487ec9a57fa48e110d4e68ea8819a128615f74bb7624fea578ca127883"
 }
